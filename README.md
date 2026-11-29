@@ -69,11 +69,17 @@ curl -fsSL https://raw.githubusercontent.com/ScriptSage1/Juno/main/install.sh | 
 git clone https://github.com/ScriptSage1/Juno.git && cd Juno && bash install.sh
 ```
 
-**Install a `.dmg` you already downloaded** (change the file name to match yours):
+**Downloaded the `.dmg`? Install it with one command.** Download `Juno-<version>-macos-universal.dmg` from
+[Releases](https://github.com/ScriptSage1/Juno/releases/latest) (it lands in your Downloads folder), don't open it, and
+run this. It takes the newest Juno `.dmg` in Downloads, quits a running Juno, copies `Juno.app` into Applications,
+removes the quarantine and opens it. It needs nothing else, not even an internet connection:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ScriptSage1/Juno/main/install.sh | bash -s -- ~/Downloads/Juno-0.1.0-macos-universal.dmg
+DMG=$(ls -t ~/Downloads/Juno-*-macos-universal.dmg | head -n 1) && xattr -c "$DMG" && M=$(mktemp -d) && hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$M" >/dev/null && { pkill -f /Applications/Juno.app/Contents/; rm -rf /Applications/Juno.app; ditto "$M/Juno.app" /Applications/Juno.app; } && hdiutil detach "$M" >/dev/null && xattr -cr /Applications/Juno.app && open /Applications/Juno.app
 ```
+
+Don't start Juno from the mounted disk image: the image is read-only, so its quarantine can't be removed and macOS
+keeps saying Apple "could not verify" Juno. Install it into Applications as above.
 
 **Already dragged Juno to Applications and macOS says it "can't be opened"?** Remove the quarantine and open it:
 
