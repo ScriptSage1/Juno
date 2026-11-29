@@ -1,10 +1,15 @@
 # PyInstaller spec: a one-folder build, dist\Juno\Juno.exe (windowed) plus everything it needs in _internal.
 # Build with packaging\build.cmd (it passes --distpath and --workpath outside the repository).
+# On macOS the same spec gives dist/Juno/Juno for one CPU; packaging/build-mac.sh joins two of them into Juno.app.
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
-from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo,
-                                                 VarStruct, VSVersionInfo)
+
+MAC = sys.platform == 'darwin'
+if not MAC:
+    from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo,
+                                                     VarStruct, VSVersionInfo)
 
 REPO = Path(SPECPATH).resolve().parent
 ICON = REPO / 'juno' / 'assets' / 'juno.ico'
@@ -14,18 +19,20 @@ NUMBERS = tuple((list(map(int, VERSION.split('.'))) + [0, 0, 0, 0])[:4])
 
 # The exe's Details tab (product, description, version). An exe without them looks more like malware to antivirus
 # heuristics, which is part of why Microsoft Defender once flagged Juno.exe.
-VERSION_INFO = VSVersionInfo(
-    ffi=FixedFileInfo(filevers=NUMBERS, prodvers=NUMBERS, mask=0x3F, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0),
-    kids=[StringFileInfo([StringTable('040904B0', [
-              StringStruct('CompanyName', 'Juno'),
-              StringStruct('FileDescription', 'Juno - search and answers from your own files'),
-              StringStruct('FileVersion', VERSION),
-              StringStruct('InternalName', 'Juno'),
-              StringStruct('LegalCopyright', 'Juno contributors'),
-              StringStruct('OriginalFilename', 'Juno.exe'),
-              StringStruct('ProductName', 'Juno'),
-              StringStruct('ProductVersion', VERSION)])]),
-          VarFileInfo([VarStruct('Translation', [0x0409, 1200])])])
+VERSION_INFO = None
+if not MAC:
+    VERSION_INFO = VSVersionInfo(
+        ffi=FixedFileInfo(filevers=NUMBERS, prodvers=NUMBERS, mask=0x3F, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0),
+        kids=[StringFileInfo([StringTable('040904B0', [
+                  StringStruct('CompanyName', 'Juno'),
+                  StringStruct('FileDescription', 'Juno - search and answers from your own files'),
+                  StringStruct('FileVersion', VERSION),
+                  StringStruct('InternalName', 'Juno'),
+                  StringStruct('LegalCopyright', 'Juno contributors'),
+                  StringStruct('OriginalFilename', 'Juno.exe'),
+                  StringStruct('ProductName', 'Juno'),
+                  StringStruct('ProductVersion', VERSION)])]),
+              VarFileInfo([VarStruct('Translation', [0x0409, 1200])])])
 
 # Inference engines RapidOCR can use but Juno does not (onnxruntime only), and libraries nothing here needs.
 UNUSED_OCR = ('pytorch', 'paddle', 'openvino', 'mnn', 'tensorrt')
@@ -40,11 +47,11 @@ datas = [(str(REPO / 'juno' / 'assets'), 'juno/assets'), (str(REPO / 'juno' / 'd
 datas += collect_data_files('rapidocr', excludes=[f'**/{name}/**' for name in UNUSED_OCR])  # models and .yaml configs
 datas += collect_data_files('imageio_ffmpeg')  # the ffmpeg binary
 datas += copy_metadata('keyring')  # keyring finds its backends through entry points
-binaries = collect_dynamic_libs('onnxruntime')  # onnxruntime-directml: DirectML.dll and the provider DLLs
+binaries = collect_dynamic_libs('onnxruntime')  # onnxruntime-directml: DirectML.dll and the provider DLLs (macOS: its dylibs)
 
 hiddenimports = collect_submodules('juno')
 hiddenimports += collect_submodules('rapidocr', filter=lambda name: not any(f'.{u}' in name for u in UNUSED_OCR) and not name.endswith('.cli'))
-hiddenimports += ['keyring.backends.Windows', 'win32ctypes.core']
+hiddenimports += ['keyring.backends.macOS'] if MAC else ['keyring.backends.Windows', 'win32ctypes.core']
 
 a = Analysis(
     [str(Path(SPECPATH) / 'juno_entry.py')],
@@ -71,7 +78,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name='Juno',
-    icon=str(ICON) if ICON.is_file() else None,
+    icon=str(ICON) if ICON.is_file() and not MAC else None,  # the app's .icns is added by build-mac.sh
     version=VERSION_INFO,
     console=False,  # no console window; --mcp still talks over the pipes an AI tool gives it
     upx=False,

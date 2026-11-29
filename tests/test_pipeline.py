@@ -10,6 +10,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -326,6 +327,28 @@ class PathSafetyTests(unittest.TestCase):
             self.assertTrue(paths.looks_secret(name), name)
         for name in ('report.docx', 'holiday.jpg', 'tokyo-trip.txt'):
             self.assertFalse(paths.looks_secret(name), name)
+
+
+class LargeIndexTests(Base):
+    def test_embedding_reads_passages_in_pages(self):
+        for number in range(7):
+            (self.folder / f'note{number}.txt').write_text(f'budget invoice number {number}', encoding='utf-8')
+        embedder = FakeEmbedder()
+        embedder.batch = 2
+        with mock.patch('juno.index.EMBED_PAGE', 3):
+            self.index.update(embedder=embedder)
+        status = self.index.status()
+        self.assertEqual(status['vectors'], status['segments'])
+        self.assertGreaterEqual(status['vectors'], 7)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'app bundles are folders on macOS')
+    def test_mac_bundles_and_python_libraries_are_not_indexed(self):
+        for inner in ('Tool.app/Contents/Resources', 'venv/lib/site-packages/pkg', 'dist/Tool/_internal/PySide6'):
+            (self.folder / inner).mkdir(parents=True)
+            (self.folder / inner / 'readme.txt').write_text('program file', encoding='utf-8')
+        (self.folder / 'mine.txt').write_text('my notes', encoding='utf-8')
+        from juno.index import discover
+        self.assertEqual([Path(p).name for p, _ in discover(self.folder)], ['mine.txt'])
 
 
 if __name__ == '__main__':

@@ -69,8 +69,8 @@ def licence_file(cache):
 def main(dist, cache):
     dist, cache = Path(dist).resolve(), Path(cache).resolve()
     cache.mkdir(parents=True, exist_ok=True)
-    if not (dist / 'Juno.exe').is_file():
-        raise SystemExit(f'{dist} has no Juno.exe')
+    if not (dist / ('Juno' if sys.platform == 'darwin' else 'Juno.exe')).is_file():
+        raise SystemExit(f'{dist} has no Juno program')
 
     build = models.BUILD
     archive = cached(build['label'], build['urls'], build['size'], build['sha256'], cache / build['zip'])

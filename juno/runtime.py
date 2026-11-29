@@ -26,6 +26,7 @@ import re
 import secrets
 import socket
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -54,6 +55,8 @@ NEED_MIB = {'search': 512, 'index': 512, 'index+pictures': 1640,  # measured: 0.
             'answer': 3900}                                     # gemma3:4b: at most 3.8 GB measured (with its projector)
 ANSWER_CONTEXT = 10240             # tokens the answer model reads at once (passages + chat so far + answer)
 GPU_CHECK_COSINE = 0.995
+MEMORY_LIMIT_PERCENT = 25          # macOS: the share of the Mac's memory Juno plans to stay within (setting memory_limit_percent)
+APP_OVERHEAD_MIB = 350             # the Juno window and its Python, measured at about 300 MB
 REFERENCE = Path(__file__).with_name('data') / 'gpu_reference.json'
 
 # Tests: a command (list) that stands in for llama-server.exe, e.g. [sys.executable, 'tests/fake_llama.py'].
@@ -97,7 +100,7 @@ def program_dir(home=None):
     """JUNO_LLAMA_DIR (tests, development) → the install folder's runtime\\llama → JUNO_HOME\\runtime\\llama-<build>."""
     home = Path(home or config.data_home())
     for candidate in (os.environ.get('JUNO_LLAMA_DIR'), install_dir() / 'runtime' / 'llama', home / 'runtime' / models.BUILD['name']):
-        if candidate and (Path(candidate) / 'llama-server.exe').is_file():
+        if candidate and (Path(candidate) / models.SERVER).is_file():
             return Path(candidate)
     return None
 
@@ -108,7 +111,7 @@ def command(home=None):
     found = program_dir(home)
     if found is None:
         raise ServerError('The search engine (llama.cpp) is not installed')
-    return [str(found / 'llama-server.exe')]
+    return [str(found / models.SERVER)]
 
 
 def missing(settings=None, pictures=False, answer=False):
@@ -577,6 +580,38 @@ def index_threads(settings):
     return threads if threads > 0 else max(1, (os.cpu_count() or 4) - 2)
 
 
+def memory_budget_mib(settings):
+    """The memory Juno may plan to use, in MiB, or None for no limit (the default off the Mac; macOS has no hard
+    per-app cap, so this is a budget the engine settings are fitted to)."""
+    setting = (settings or {}).get('memory_limit_percent')
+    if setting is None and sys.platform != 'darwin':
+        return None
+    try:
+        percent = int(setting or MEMORY_LIMIT_PERCENT)
+        total = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') // 2 ** 20
+    except (TypeError, ValueError, OSError, AttributeError):
+        return None
+    return total * max(5, min(percent, 100)) // 100
+
+
+def fit_budget(role, settings, pictures):
+    """(settings, pictures) reduced to fit the memory budget: no picture projector, then a shorter answer context.
+    Raises ServerError when even the smallest setup does not fit."""
+    budget = memory_budget_mib(settings)
+    if budget is None:
+        return settings, pictures
+    room = budget - APP_OVERHEAD_MIB
+    if role == 'answer':
+        if room < 2800:
+            raise ServerError(f'The answer model needs about 3 GB, more than the memory limit allows ({budget} MiB)')
+        if room < NEED_MIB['answer']:
+            settings = dict(settings or {}, answer_context=min(answer_context(settings), 4096 if room >= 3300 else 2048))
+        return settings, False
+    if room < NEED_MIB[role]:
+        raise ServerError(f'The search engine needs about {NEED_MIB[role]} MiB, more than the memory limit allows ({budget} MiB)')
+    return settings, pictures and room >= NEED_MIB['index+pictures']
+
+
 def answer_context(settings):
     try:
         tokens = int((settings or {}).get('answer_context') or ANSWER_CONTEXT)
@@ -791,6 +826,7 @@ def client(role, settings=None, pictures=False, fresh=False):
         raise ServerError(f'Unknown server role: {role}')
     home = home_of(settings)
     key = (str(home), role)
+    settings, pictures = fit_budget(role, settings, pictures)
     with _thread_lock(key):
         _cancel_linger(key)
         current = _clients.get(key)

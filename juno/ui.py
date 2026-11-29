@@ -27,21 +27,69 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QKeySequenceEdit, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSpinBox, QStackedWidget,
                                QSystemTrayIcon, QTextBrowser, QToolTip, QVBoxLayout, QWidget)
 
-from . import APP_NAME, __version__, ai, chats, config, connect, glass, keys, mcp_server, models, opener, paths, picker, power, providers, rag, render, rerank, startup
+from . import APP_NAME, __version__, ai, chats, config, connect, glass, keys, mac_glass, mcp_server, models, opener, paths, picker, power, providers, rag, render, rerank, startup
 from .index import IMAGE_SUFFIXES, VIDEO_SUFFIXES, Index, IndexBusy, discover, video_frame_png
 from .watcher import FolderWatcher
 from .ui_kit import (DRIVER, Loop, Motion, PALETTES, PANEL_SHADOW, Spring, Toggle, app_icon, brand_pixmap, dot_pixmap, icon,
                      icon_pixmap, logo_pixmap,
                      paint_glass, paint_glow, paint_shadow, palette_for, rgba, screen_dpr, snapped, sparkle_pixmap, stylesheet,
-                     system_dark, HotkeyFilter, text_font, tune_text)
+                     system_dark, HotkeyFilter, pt, text_families, text_font, tune_text)
 
 W, BAR, MAXH, M, R, FOOT = 780, 62, 600, 46, 26, 34
 EDGE_FADE = 0.12  # seconds: the resting shape's rim and lens band fade in after the height animation
 SEPARATOR_FADE = 60  # the line under the search bar fades in over the panel's first pixels of growth
-DEFAULT_HOTKEY, FALLBACK_HOTKEYS = 'Ctrl+Alt+L', ['Ctrl+Alt+L', 'Ctrl+Alt+K', 'Ctrl+Alt+A']
+from .hotkey import display as hotkey_display  # noqa: E402
+
+if sys.platform == 'darwin':  # Qt's portable text: Ctrl is the Command key, Alt the Option key
+    DEFAULT_HOTKEY, FALLBACK_HOTKEYS = 'Alt+Space', ['Alt+Space', 'Ctrl+Alt+Space', 'Ctrl+Alt+Shift+Space', 'Ctrl+Alt+J']
+else:
+    DEFAULT_HOTKEY, FALLBACK_HOTKEYS = 'Ctrl+Alt+L', ['Ctrl+Alt+L', 'Ctrl+Alt+K', 'Ctrl+Alt+A']
+
+
+MAC_KEYS = (('Ctrl+', '⌘'), ('Alt+', '⌥'), ('Shift+', '⇧'), ('Ctrl ', '⌘ '))
+
+
+def shortcut_text(text):
+    """``text`` with Qt's portable key names written as a Mac user reads them (Ctrl+N → ⌘N); unchanged elsewhere."""
+    if sys.platform == 'darwin':
+        for name, symbol in MAC_KEYS:
+            text = text.replace(name, symbol)
+    return text
+
+
+# The same app on a Mac: what the Windows wording names, as a Mac user knows it.
+MAC_WORDS = (('Quit it from its tray icon and reopen it', 'Quit it (⌘Q) and reopen it'),
+             ('Quit them from the tray icon', 'Quit them (⌘Q)'), ('Quit it from the tray icon', 'Quit it (⌘Q)'),
+             ('Windows Credential Manager', 'your macOS Keychain'), ('its icon near the clock', 'its icon in the menu bar'),
+             ('near the clock', 'in the menu bar'), ('in the tray', 'in the menu bar'), ('the tray icon', 'the menu-bar icon'),
+             ('the Windows animation setting', 'the macOS Reduce motion setting'), ('Windows shell icon', 'Finder icon'),
+             ('this PC', 'this Mac'), ('On this PC', 'On this Mac'))
+
+
+def words(text):
+    """User-facing ``text`` in the words of the system Juno runs on (Windows wording is the source)."""
+    if sys.platform == 'darwin' and isinstance(text, str):
+        for windows, mac in MAC_WORDS:
+            text = text.replace(windows, mac)
+    return text
+
+
+if sys.platform == 'darwin':  # every label, tooltip and tray message Juno sets goes through words()
+    _qlabel_set_text, _qwidget_set_tip = QLabel.setText, QWidget.setToolTip
+    QLabel.setText = lambda self, text: _qlabel_set_text(self, words(text))
+    QWidget.setToolTip = lambda self, text: _qwidget_set_tip(self, words(text))
+
+
+def wanted_hotkey(settings):
+    """The saved shortcut. On a Mac the Windows default Ctrl+Alt+L, saved by an earlier run, counts as not chosen."""
+    saved = settings.get('hotkey')
+    return DEFAULT_HOTKEY if not saved or (sys.platform == 'darwin' and saved == 'Ctrl+Alt+L') else saved
+
+
 SEARCH, ASK, SETTINGS, SETUP = range(4)  # SETUP: the first-run setup (SetupView)
 PLACEHOLDERS = {SEARCH: 'Search your files', ASK: 'Ask anything about your files', SETTINGS: 'Settings', SETUP: ''}
 PENDING_REUSE_SECONDS = 5
+MAC_GLASS_TINT = {'dark': 0.55, 'light': 0.5}  # macOS see-through panel: the body colour's opacity over the blur
 KIND_FILTERS = [('documents', 'Documents'), ('pdfs', 'PDFs'), ('slides', 'Slides'), ('spreadsheets', 'Sheets'), ('images', 'Images'),
                 ('videos', 'Videos'), ('text', 'Text & data')]
 DATE_FILTERS = [('Any time', 0), ('Past week', 7), ('Past month', 30), ('Past year', 365)]
@@ -225,7 +273,7 @@ def reveal_in_explorer(path):
 
 
 def label(text='', name=None, wrap=False, selectable=False):
-    widget = QLabel(text)
+    widget = QLabel(words(text))
     if name:
         widget.setObjectName(name)
     widget.setWordWrap(wrap)
@@ -276,7 +324,7 @@ def _lift(dialog):
 
 def ask_box(parent, title, text, buttons, default):
     """QMessageBox.question that stays above the panel; returns the button chosen (Esc counts as the escape button)."""
-    box = _above_panel(QMessageBox(QMessageBox.Question, title, text, buttons, parent.window() if parent else None))
+    box = _above_panel(QMessageBox(QMessageBox.Question, title, words(text), buttons, parent.window() if parent else None))
     box.setDefaultButton(default)
     box.exec()
     return box.standardButton(box.clickedButton()) if box.clickedButton() else QMessageBox.Cancel
@@ -287,7 +335,7 @@ def ask_text(parent, title, prompt, echo=QLineEdit.Normal):
     from PySide6.QtWidgets import QDialog, QInputDialog
     dialog = _above_panel(QInputDialog(parent.window() if parent else None))
     dialog.setWindowTitle(title)
-    dialog.setLabelText(prompt)
+    dialog.setLabelText(words(prompt))
     dialog.setTextEchoMode(echo)
     ok = dialog.exec() == QDialog.Accepted
     return dialog.textValue(), ok
@@ -347,7 +395,8 @@ class FileIcons:
 class ModeSwitch(QWidget):
     """Glass icon buttons, one per mode; a liquid pill glides (and stretches) to the active one."""
     changed = Signal(int)
-    ITEMS = [('search', 'Search  (Ctrl+1)'), ('sparkle', 'Ask Juno  (Ctrl+2 · Tab)'), ('gear', 'Settings  (Ctrl+3)')]
+    ITEMS = [('search', shortcut_text('Search  (Ctrl+1)')), ('sparkle', shortcut_text('Ask Juno  (Ctrl+2 · Tab)')),
+             ('gear', shortcut_text('Settings  (Ctrl+3)'))]
     SIZE = 34
 
     def __init__(self, win):
@@ -617,6 +666,8 @@ class ResultList(QWidget):
             p.setFont(title_font)
             p.setPen(text)
             right = value.get('right', '')
+            if right:  # the folder: at most a third of the row, shortened from the left so its nearest folder stays
+                right = QFontMetrics(sub_font).elidedText(right, Qt.ElideLeft, int((width - 72) / 3))
             right_w = QFontMetrics(sub_font).horizontalAdvance(right) + 18 if right else 0
             p.drawText(QRectF(58, y + offset + 5, width - 72 - right_w, 20), Qt.AlignLeft | Qt.AlignVCenter,
                        QFontMetrics(title_font).elidedText(value['title'], Qt.ElideMiddle, int(width - 72 - right_w)))
@@ -725,7 +776,7 @@ class SearchView(QWidget):
         bar.setSpacing(6)
         self.kind_chips = {}
         for number, (key, name) in enumerate(KIND_FILTERS, 1):
-            chip = button(name, None, 'filter', f'Only {name.lower()}  (Alt+{number})')
+            chip = button(name.replace('&', '&&'), None, 'filter', f'Only {name.lower()}  ({shortcut_text(f"Alt+{number}")})')  # && = a literal &
             chip.setCheckable(True)
             chip.setFocusPolicy(Qt.NoFocus)  # typing stays in the search box; Alt+number toggles from the keyboard
             chip.toggled.connect(lambda on, k=key: self.set_kind(k, on))
@@ -733,7 +784,7 @@ class SearchView(QWidget):
             bar.addWidget(chip)
             QShortcut(QKeySequence(f'Alt+{number}'), win, activated=lambda c=chip: self.keyed(c.toggle))
         bar.addStretch()
-        self.age_chip = button(DATE_FILTERS[0][0], self.cycle_age, 'filter', 'Modified: click to cycle  (Alt+D)')
+        self.age_chip = button(DATE_FILTERS[0][0], self.cycle_age, 'filter', shortcut_text('Modified: click to cycle  (Alt+D)'))
         self.age_chip.setCheckable(True)
         self.age_chip.setFocusPolicy(Qt.NoFocus)
         QShortcut(QKeySequence('Alt+D'), win, activated=lambda: self.keyed(self.cycle_age))
@@ -1003,8 +1054,8 @@ class SearchView(QWidget):
             self.media_area.hide()
             self.excerpt.show()
             self.p_meta.setText('Below the usual confidence')
-            self.excerpt.setHtml("<p style='font-size:11pt'>These passages match only part of what you typed, or only by meaning. "
-                                 "They are listed apart so they don't look like strong results.</p><p>Press <b>Enter</b> to show them.</p>")
+            self.excerpt.setHtml(pt("<p style='font-size:11pt'>These passages match only part of what you typed, or only by meaning. "
+                                 "They are listed apart so they don't look like strong results.</p><p>Press <b>Enter</b> to show them.</p>"))
             for widget in (self.open_button, self.reveal_button, self.ask_button):
                 widget.hide()
             fade_in(self.pane)
@@ -1015,9 +1066,9 @@ class SearchView(QWidget):
             self.media_area.hide()
             self.excerpt.show()
             self.p_meta.setText(f"{ai.ChatProvider(self.win.settings).describe()['summary']}")
-            self.excerpt.setHtml(f"<p style='font-size:11pt'>Juno searches your indexed files for “{html.escape(self.query)}”, "
+            self.excerpt.setHtml(pt(f"<p style='font-size:11pt'>Juno searches your indexed files for “{html.escape(self.query)}”, "
                                  "reads the most relevant passages, and writes an answer that cites each source.</p>"
-                                 "<p>Press <b>Enter</b> or <b>Tab</b> to ask.</p>")
+                                 "<p>Press <b>Enter</b> or <b>Tab</b> to ask.</p>"))
             for widget in (self.open_button, self.reveal_button, self.ask_button):
                 widget.setVisible(widget is self.ask_button)
             fade_in(self.pane)
@@ -1190,7 +1241,7 @@ def _highlight(text, query, pal):
     for word in sorted(set(words), key=len, reverse=True):
         escaped = re.sub(r'(?i)(?<![\w>])(' + re.escape(html.escape(word)) + r')',
                          rf"<span style='background: rgba({accent.red()},{accent.green()},{accent.blue()},0.30); border-radius: 3px'>\1</span>", escaped)
-    return f"<div style='font-size:10pt; line-height:150%'>{escaped}</div>"
+    return pt(f"<div style='font-size:10pt; line-height:150%'>{escaped}</div>")
 
 
 def chip_colors(pal):
@@ -1257,7 +1308,7 @@ class Turn(QWidget):
         self.body.setTextFormat(Qt.RichText)
         self.body.setWordWrap(True)
         self.body.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.LinksAccessibleByMouse)
-        self.body.setStyleSheet('font-size: 10.5pt;')
+        self.body.setStyleSheet(pt('font-size: 10.5pt;'))
         self.body.linkHovered.connect(self.hover_cite)
         self.body.linkActivated.connect(self.open_cite)
         self.body.hide()
@@ -1289,7 +1340,7 @@ class Turn(QWidget):
         self.text += token
 
     def render(self):
-        self.body.setText(render.answer_html(self.text, chip_colors(self.win.pal)))
+        self.body.setText(pt(render.answer_html(self.text, chip_colors(self.win.pal))))
         self.view.follow()
 
     def hover_cite(self, link):
@@ -1389,7 +1440,7 @@ class Turn(QWidget):
         self.status.set('Not available yet' if setup else 'Something went wrong', False)
         self.body.setTextFormat(Qt.PlainText)
         self.body.setText(str(error))
-        self.body.setStyleSheet(f"color: {self.win.pal['secondary' if setup else 'red'].name()}; font-size: 10pt;")
+        self.body.setStyleSheet(pt(f"color: {self.win.pal['secondary' if setup else 'red'].name()}; font-size: 10pt;"))
         self.body.show()
 
 
@@ -1453,7 +1504,7 @@ class SourceRow(QFrame):
             f"&nbsp;<span style='color:{rgba(pal['secondary'])};'>{html.escape(i.get('location', ''))}</span>" for i in items)
         self.places = QLabel(places)
         self.places.setTextFormat(Qt.RichText)
-        self.places.setStyleSheet('font-size: 9pt;')
+        self.places.setStyleSheet(pt('font-size: 9pt;'))
         top.addWidget(self.places, 1)
         self.chevron = Chevron(self.win)
         top.addWidget(self.chevron)
@@ -1640,7 +1691,7 @@ class HistoryPanel(QWidget):
         self.filter.setPlaceholderText('Search chats')
         self.filter.textChanged.connect(lambda _: self.refresh())
         top.addWidget(self.filter, 1)
-        top.addWidget(button('', self.view.new_chat, 'ghost', 'New chat  (Ctrl+N)', icon('plus', 14, self.win.pal['text'])))
+        top.addWidget(button('', self.view.new_chat, 'ghost', shortcut_text('New chat  (Ctrl+N)'), icon('plus', 14, self.win.pal['text'])))
         layout.addLayout(top)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -1792,7 +1843,7 @@ class AskView(QWidget):
         bar = QHBoxLayout()
         bar.setContentsMargins(16, 8, 20, 6)
         bar.setSpacing(8)
-        self.history_button = button('', self.toggle_history, 'ghost', 'Chat history  (Ctrl+H)', icon('sidebar', 16, win.pal['secondary']))
+        self.history_button = button('', self.toggle_history, 'ghost', shortcut_text('Chat history  (Ctrl+H)'), icon('sidebar', 16, win.pal['secondary']))
         self.history_button.setFixedSize(30, 30)
         bar.addWidget(self.history_button)
         self.title = label('', 'secondary')
@@ -2563,6 +2614,9 @@ class FolderRow(QWidget):
         includes.addWidget(self.includes)
         self.include_older = button('Include older files too', self.include, 'link', 'Read the files that were already there in full')
         includes.addWidget(self.include_older)
+        self.only_new = button('Only new files from now on', self.switch_only_new, 'link',
+                               'Skip the files not read yet; index files as they are added or changed')
+        includes.addWidget(self.only_new)
         includes.addStretch()
         texts.addLayout(includes)
         self.show_includes()
@@ -2587,9 +2641,14 @@ class FolderRow(QWidget):
         self.includes.setText(f'New files since {when.day} {when:%b}' + (f' {when.year}' if when.year != datetime.now().year else '') + ' ·'
                               if when else 'Everything')
         self.include_older.setVisible(when is not None)
+        self.only_new.setVisible(when is None)
 
     def include(self):
         self.win.include_older(self.folder)
+        self.show_includes()
+
+    def switch_only_new(self):
+        self.win.only_new_from_now(self.folder)
         self.show_includes()
 
     def untrack(self):
@@ -2909,7 +2968,7 @@ class SettingsView(QWidget):
         self.theme = QComboBox()
         self.theme.addItems(['Automatic', 'Dark', 'Light'])
         self.theme.setMinimumWidth(150)
-        g.row('Theme', self.theme, 'Automatic follows what is behind the panel, or Windows')
+        g.row('Theme', self.theme, 'Automatic follows what is behind the panel, or Windows' if os.name == 'nt' else 'Automatic follows macOS Light or Dark')
         self.see_through = Toggle(pal)
         g.row('See-through panel', self.see_through, 'Off: an opaque panel that needs no screen capture')
         self.reduce_motion = Toggle(pal)
@@ -2924,7 +2983,7 @@ class SettingsView(QWidget):
         self.hotkey_edit.editingFinished.connect(self.change_hotkey)
         hotkey_row = QHBoxLayout()
         hotkey_row.addWidget(self.hotkey_edit)
-        hotkey_row.addWidget(button('Reset', lambda: self.change_hotkey(DEFAULT_HOTKEY), None, f'Back to {DEFAULT_HOTKEY}'))
+        hotkey_row.addWidget(button('Reset', lambda: self.change_hotkey(DEFAULT_HOTKEY), None, f'Back to {hotkey_display(DEFAULT_HOTKEY)}'))
         self.hotkey_label = g.row('Shortcut', hotkey_row, '', 'Shows and hides Juno from anywhere').caption
         g.row('Run setup again', button('Start', lambda: self.win.run_setup(), None, 'Choose folders, search by meaning and the shortcut'),
               'Folders, search by meaning and the shortcut, step by step')
@@ -2984,7 +3043,7 @@ class SettingsView(QWidget):
         self.beyond = Toggle(pal)
         g.row('Allow answers beyond your files', self.beyond, 'General knowledge is marked as such and never cited')
         self.save_chats = Toggle(pal)
-        g.row('Save chat history', self.save_chats, 'Off: new chats are not saved; saved ones stay', 'Reopen saved chats from the history panel (Ctrl+H)')
+        g.row('Save chat history', self.save_chats, 'Off: new chats are not saved; saved ones stay', shortcut_text('Reopen saved chats from the history panel (Ctrl+H)'))
         place = QHBoxLayout()
         place.addWidget(button('Open folder', self.open_chats_folder))
         place.addWidget(button('Change…', self.change_chats_folder, None, 'The chats folder is never added to search'))
@@ -3788,7 +3847,7 @@ class SettingsView(QWidget):
         self.hotkey_edit.blockSignals(True)
         self.hotkey_edit.setKeySequence(QKeySequence(active.replace('Win+', 'Meta+')) if active else QKeySequence())
         self.hotkey_edit.blockSignals(False)
-        self.hotkey_label.setText(f'Active: {active}' if active else 'None is active: open Juno from its icon near the clock')
+        self.hotkey_label.setText(f'Active: {hotkey_display(active)}' if active else 'None is active: open Juno from its icon near the clock')
 
     def change_hotkey(self, text=None):
         if text is None:
@@ -3802,7 +3861,7 @@ class SettingsView(QWidget):
             return
         try:
             self.win.rebind_hotkey(text)
-            self.win.toast(f'Shortcut changed to {text}', 'green')
+            self.win.toast(f'Shortcut changed to {hotkey_display(text)}', 'green')
         except (OSError, ValueError) as error:
             self.win.toast(f'{text}: {error}', 'red', seconds=6)
         self.show_hotkey()
@@ -3991,7 +4050,8 @@ class EdgeFade:
 # ------------------------------------------------------------------ setup
 SETUP_FOLDERS = ('Documents', 'Desktop', 'Downloads', 'Pictures')  # setup step 1's rows, in this order
 SETUP_TICKED = ('Documents', 'Desktop')
-SETUP_STEPS = ('What should Juno search?', 'Search by meaning', 'Open Juno from anywhere')
+PICTURE_MODEL = 'embed-pictures'  # offered in setup next to the search model: it finds photos by what they show
+SETUP_STEPS = ('What should Juno search?', 'Search by meaning and pictures', 'Open Juno from anywhere')
 FILES_PER_MINUTE = 1250  # a rough indexing rate for the chooser's "About N minutes" (labelled "about")
 ESTIMATE_ABOVE = 2000    # the time estimate shows only above this many files
 LARGE_FOLDER = 20000     # above this, the chooser suggests starting with new files
@@ -4033,7 +4093,9 @@ class FolderChooser(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(1)
         self.everything = QRadioButton()
+        self.everything.setToolTip('Index the files already in the folder now, then keep up with changes')
         self.only_new = QRadioButton('Only new files from now on')
+        self.only_new.setToolTip('Skip what is there today; index files as they are added or changed')
         self.group = QButtonGroup(self)
         for choice in (self.everything, self.only_new):
             self.group.addButton(choice)
@@ -4102,18 +4164,23 @@ class StepDots(QWidget):
             p.drawEllipse(QPointF(7 + 14 * number, 7), 3.5, 3.5)
 
 
+MAC_KEYCAPS = {'ctrl': '⌘ Command', 'alt': '⌥ Option', 'shift': '⇧ Shift', 'meta': '⌃ Control', 'win': '⌃ Control', 'fn': 'fn'}
+
+
 class Keycaps(QWidget):
-    """The shortcut drawn as keycaps (Ctrl + Alt + L); green once it was pressed."""
+    """The shortcut drawn as keycaps (Ctrl + Alt + L; on a Mac ⌥ Option + Space); green once it was pressed."""
 
     def __init__(self, win):
         super().__init__()
         self.win, self.keys, self.done = win, [], False
         self.key_font = text_font(13, QFont.DemiBold)
-        self.key_font.setFamilies(['Segoe UI Variable Text', 'Segoe UI'])  # as the style sheet's text
+        self.key_font.setFamilies(text_families())  # as the style sheet's text
         self.setFixedHeight(54)
 
     def set_keys(self, text):
         self.keys = [part for part in (text or '').split('+') if part]
+        if sys.platform == 'darwin':
+            self.keys = [MAC_KEYCAPS.get(key.lower(), key) for key in self.keys]
         self.done = False
         metrics = QFontMetrics(self.key_font)
         self.widths = [max(44, metrics.horizontalAdvance(key) + 30) for key in self.keys]
@@ -4175,9 +4242,123 @@ def _switch_row(title, caption, toggle):
     return row
 
 
+class PictureExample(QWidget):
+    """How picture search works, drawn: a description typed in, and the one photo that shows it found among others
+    (by what is in it, not by its file name)."""
+    QUERY = '“dog on a beach”'
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setFixedHeight(150)
+
+    @staticmethod
+    def _scene(p, rect, sky, ground, sun=None, dog=False, hills=None):
+        """A tiny photo: sky, optional sun and hills, the ground, optional dog."""
+        path = QPainterPath()
+        path.addRoundedRect(rect, 8, 8)
+        p.save()
+        p.setClipPath(path)
+        top = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        top.setColorAt(0, QColor(sky[0]))
+        top.setColorAt(1, QColor(sky[1]))
+        p.fillRect(rect, top)
+        p.setPen(Qt.NoPen)
+        if sun:
+            p.setBrush(QColor(sun))
+            p.drawEllipse(QPointF(rect.right() - rect.width() * 0.28, rect.top() + rect.height() * 0.3), rect.width() * 0.09, rect.width() * 0.09)
+        if hills:
+            p.setBrush(QColor(hills))
+            hill = QPainterPath(QPointF(rect.left(), rect.bottom() - rect.height() * 0.3))
+            hill.lineTo(rect.left() + rect.width() * 0.35, rect.top() + rect.height() * 0.3)
+            hill.lineTo(rect.left() + rect.width() * 0.6, rect.top() + rect.height() * 0.55)
+            hill.lineTo(rect.left() + rect.width() * 0.8, rect.top() + rect.height() * 0.38)
+            hill.lineTo(rect.right(), rect.bottom() - rect.height() * 0.3)
+            hill.closeSubpath()
+            p.drawPath(hill)
+        for colour, height in ground:
+            p.setBrush(QColor(colour))
+            p.drawRect(QRectF(rect.left(), rect.bottom() - rect.height() * height, rect.width(), rect.height() * height))
+        if dog:  # body, head, ear, legs and tail: enough to read as a dog at this size
+            ink = QColor('#4a3426')
+            p.setBrush(ink)
+            x, y, u = rect.left() + rect.width() * 0.3, rect.bottom() - rect.height() * 0.3, rect.width() / 60
+            p.drawRoundedRect(QRectF(x, y - 7 * u, 16 * u, 7 * u), 3 * u, 3 * u)
+            p.drawEllipse(QPointF(x + 17 * u, y - 9 * u), 4 * u, 3.6 * u)
+            p.drawEllipse(QPointF(x + 15.5 * u, y - 11 * u), 1.6 * u, 2.6 * u)
+            for leg in (1.5, 4.5, 11, 14):
+                p.drawRect(QRectF(x + leg * u, y - 1 * u, 1.6 * u, 4.5 * u))
+            p.setPen(QPen(ink, 1.6 * u, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(x, y - 6 * u), QPointF(x - 4 * u, y - 10 * u))
+        p.restore()
+
+    def paintEvent(self, event):
+        pal = self.win.pal
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        h = self.height()
+        # The description, typed in.
+        font = QFont(self.font())
+        font.setPointSizeF(font.pointSizeF() * 1.05)
+        p.setFont(font)
+        query = QRectF(0, h / 2 - 34, 214, 36)
+        p.setPen(QPen(pal['separator'], 1))
+        p.setBrush(pal['fill'])
+        p.drawRoundedRect(query, 18, 18)
+        p.drawPixmap(QRectF(query.left() + 12, query.center().y() - 8, 16, 16), icon_pixmap('search', 16, pal['secondary']), QRectF())
+        p.setPen(pal['text'])
+        p.drawText(query.adjusted(36, 0, -8, 0), Qt.AlignVCenter | Qt.AlignLeft, self.QUERY)
+        small = QFont(self.font())
+        small.setPointSizeF(font.pointSizeF() * 0.82)
+        p.setFont(small)
+        p.setPen(pal['secondary'])
+        p.drawText(QRectF(0, query.bottom() + 6, 214, 36), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap,
+                   'Describe the photo in your own words')
+        # The arrow.
+        p.setPen(QPen(pal['tertiary'], 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        ax, ay = query.right() + 14, query.center().y()
+        p.drawLine(QPointF(ax, ay), QPointF(ax + 30, ay))
+        p.drawPolyline([QPointF(ax + 23, ay - 6), QPointF(ax + 30, ay), QPointF(ax + 23, ay + 6)])
+        # The photos: the match first, highlighted; two others dimmed.
+        left, card_w, card_h, gap = ax + 48, 128, 92, 14
+        photos = [(('#7ec8f2', '#c9ecff'), [('#f3d9a4', 0.32), ('#3f9bd3', 0.48), ('#f3d9a4', 0.32)], '#ffd45c', True, None,
+                   'IMG_2041.jpg'),
+                  (('#9fb7d6', '#dfe8f2'), [('#5f7d4a', 0.25)], None, False, '#6d7f99', 'IMG_1877.jpg'),
+                  (('#ffb07a', '#ffd9b8'), [('#7a5a7d', 0.3)], '#fff1c7', False, '#a06a86', 'IMG_2210.jpg')]
+        for index, (sky, ground, sun, dog, hills, name) in enumerate(photos):
+            rect = QRectF(left + index * (card_w + gap), 10, card_w, card_h)
+            p.setOpacity(1.0 if dog else 0.38)
+            # The beach: sand at the bottom, then the sea, drawn as two bands (later bands over earlier ones).
+            bands = [(ground[1][0], ground[1][1]), (ground[0][0], ground[0][1])] if dog else ground
+            self._scene(p, rect, sky, bands, sun, dog, hills)
+            p.setFont(small)
+            p.setPen(pal['text'] if dog else pal['secondary'])
+            p.drawText(QRectF(rect.left(), rect.bottom() + 6, card_w, 18), Qt.AlignHCenter, name)
+            if dog:
+                p.setOpacity(1.0)
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(pal['accent'], 2.5))
+                p.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 10, 10)
+                tag = QRectF(rect.left() + 8, rect.top() + 8, 56, 20)
+                p.setPen(Qt.NoPen)
+                p.setBrush(pal['accent'])
+                p.drawRoundedRect(tag, 10, 10)
+                p.setPen(pal['accent_text'])
+                bold = QFont(small)
+                bold.setBold(True)
+                p.setFont(bold)
+                p.drawText(tag, Qt.AlignCenter, 'Match')
+        p.setOpacity(1.0)
+        p.setFont(small)
+        p.setPen(pal['secondary'])
+        p.drawText(QRectF(left, 10 + card_h + 26, 3 * card_w + 2 * gap, 20), Qt.AlignLeft,
+                   'Found by what is in the picture, even though its name says nothing about it')
+
+
 class SetupView(QWidget):
     """The first-run setup (design 2): three steps in the panel, one decision each. The bar shows the step title
     (JunoWindow.setup_title); the footer has step dots, Back, one primary button (Enter) and "Skip setup"."""
+    tracked_roots, tracked_only_new = [], False  # folders tracked when setup was prepared; all of them only new?
 
     def __init__(self, win):
         super().__init__()
@@ -4188,6 +4369,7 @@ class SetupView(QWidget):
         self.cancel = threading.Event()  # set when setup ends: background counts stop
         self.needs = None  # what search by meaning still needs (models.first_run_needs); None while checked
         self.download_wanted = False
+        self.picture_state, self.picture_wanted = None, False  # the picture search model: models.state, and the choice
         self.start_login_initial = True
         outer = QVBoxLayout(self)
         outer.setContentsMargins(30, 14, 30, 10)
@@ -4235,8 +4417,13 @@ class SetupView(QWidget):
         add.addWidget(self.add_button)
         add.addStretch()
         layout.addLayout(add)
+        layout.addSpacing(4)
+        layout.addWidget(label('Which files should Juno index?', 'name'))
+        card, rows = _card()
+        rows.setContentsMargins(14, 12, 14, 12)
         self.chooser = FolderChooser(self.win, plural=True)
-        layout.addWidget(self.chooser)
+        rows.addWidget(self.chooser)
+        layout.addWidget(card)
         layout.addStretch(1)
         lock = QHBoxLayout()
         lock.setSpacing(7)
@@ -4249,7 +4436,7 @@ class SetupView(QWidget):
         return page
 
     def _meaning_page(self):
-        page, layout = self._page('Find files by what they are about, not only the words in them.')
+        page, layout = self._page('Find files by what they are about, and photos by what they show — not only the words in them.')
         card, rows = _card()
         self.download = Toggle(lambda: self.win.pal)
         self.download.setChecked(True)
@@ -4262,6 +4449,33 @@ class SetupView(QWidget):
         self.ready_note = label('The search model is already on this PC.', 'caption')
         layout.addWidget(self.ready)
         layout.addWidget(self.ready_note)
+        layout.addSpacing(4)
+        card, rows = _card()
+        self.pictures = Toggle(lambda: self.win.pal)
+        self.pictures.setChecked(True)
+        self.pictures_row = _switch_row('Download the picture search model (once)',
+                                        'Find a photo by describing it. Recommended: without it, pictures are found by name only.',
+                                        self.pictures)
+        badge = label('Recommended', 'recommended')
+        self.pictures_row.title_line = QHBoxLayout()
+        self.pictures_row.title_line.setSpacing(8)
+        texts = self.pictures_row.layout().itemAt(0).layout()
+        texts.removeWidget(self.pictures_row.title)
+        self.pictures_row.title_line.addWidget(self.pictures_row.title)
+        self.pictures_row.title_line.addWidget(badge)
+        self.pictures_row.title_line.addStretch()
+        texts.insertLayout(0, self.pictures_row.title_line)
+        rows.addWidget(self.pictures_row)
+        self.pictures_card = card
+        layout.addWidget(card)
+        self.pictures_ready = label('Picture search is ready', 'name')
+        self.pictures_ready.hide()
+        layout.addWidget(self.pictures_ready)
+        self.pictures.toggled.connect(lambda on: on and self.download.setChecked(True))  # pictures need search by meaning
+        self.download.toggled.connect(lambda on: on or self.pictures.setChecked(False))
+        layout.addSpacing(6)
+        self.example = PictureExample(self.win)
+        layout.addWidget(self.example)
         layout.addStretch(1)
         return page
 
@@ -4320,13 +4534,22 @@ class SetupView(QWidget):
             if not any(paths.canonical(path) == paths.canonical(folder) for path, _, _ in self.rows):
                 self._add_row(folder, folder.name, ticked=True, tracked=True)
         self.chooser.reset()
+        self.tracked_roots = list(tracked)
+        self.tracked_only_new = bool(tracked) and all(self.win.settings.since_for(t) is not None for t in tracked)
+        if self.tracked_only_new:
+            self.chooser.only_new.setChecked(True)
+        self.update_choice()
         self.lock_icon.setPixmap(icon_pixmap('lock', 14, self.win.pal['secondary']))
         self.download.setChecked(True)
+        self.pictures.setChecked(True)
         self.download_wanted = False
         self.needs = None
+        self.picture_state = None
         home = self.win.settings.home
         run_job(lambda s: models.first_run_needs(home), self.needs_checked,
                 lambda error: logging.getLogger('juno').warning('Setup could not check the search model: %s', error))
+        run_job(lambda s: models.state(PICTURE_MODEL, home), self.pictures_checked,
+                lambda error: logging.getLogger('juno').warning('Setup could not check the picture model: %s', error))
         configured = bool(self.win.settings.get('start_with_windows_configured'))
         self.start_login_initial = True
         self.start_login.setChecked(True)
@@ -4386,7 +4609,7 @@ class SetupView(QWidget):
         chosen = self.chosen()
         counts = [self.counts.get(folder) for folder in chosen]
         self.chooser.set_count(sum(counts) if chosen and None not in counts else None)
-        self.chooser.setEnabled(bool(chosen))
+        self.chooser.setEnabled(bool(chosen) or bool(self.tracked_roots))
         if self.step == 0:
             self.primary.setText('Continue' if chosen or any(not box.isEnabled() for _, box, _ in self.rows) else 'Continue without folders')
 
@@ -4400,6 +4623,29 @@ class SetupView(QWidget):
         if self.download_wanted:
             self.download_wanted = False
             self.start_downloads()
+
+    def pictures_checked(self, state):
+        self.picture_state = state
+        size = state['size'] / 1e6
+        self.pictures_row.title.setText(f'Download the picture search model ({size:,.0f} MB, once)')
+        self.show_pictures()
+        self.start_pictures()
+
+    def start_pictures(self):
+        """Step 2's Continue with the picture row on: its download (once the check has answered)."""
+        if self.picture_wanted and self.pictures_missing():
+            self.picture_wanted = False
+            self.win.downloads.start(PICTURE_MODEL)
+
+    def pictures_missing(self):
+        state = self.picture_state
+        return state is not None and state['where'] == 'missing' and state['downloadable']
+
+    def show_pictures(self):
+        """The picture row while the model is missing; "ready" once it is here."""
+        ready = self.picture_state is not None and self.picture_state['where'] != 'missing'
+        self.pictures_card.setVisible(not ready)
+        self.pictures_ready.setVisible(ready)
 
     def start_downloads(self):
         for key in self.needs or []:
@@ -4422,6 +4668,7 @@ class SetupView(QWidget):
             self.download_card.setVisible(not ready)
             self.ready.setVisible(ready)
             self.ready_note.setVisible(ready)
+            self.show_pictures()
         else:
             self.primary.setText('Start searching')
             self.show_shortcut()
@@ -4440,10 +4687,14 @@ class SetupView(QWidget):
             self.track_chosen()
             self.go(1, 1)
         elif self.step == 1:
+            self.picture_wanted = self.pictures.isChecked()
+            if self.picture_wanted:
+                self.win.settings['picture_search'] = True
             if self.download.isChecked() and self.needs is None:
                 self.download_wanted = True  # started once the check has answered
             elif self.download.isChecked():
                 self.start_downloads()
+            self.start_pictures()
             self.win.settings['model_download_asked'] = True
             self.win.settings.save()
             self.go(2, 1)
@@ -4455,8 +4706,16 @@ class SetupView(QWidget):
             self.go(self.step - 1, -1)
 
     def track_chosen(self):
-        """Step 1's Continue: track the ticked folders with the chosen mode; one indexing run for all of them."""
+        """Step 1's Continue: track the ticked folders with the chosen mode; one indexing run for all of them. A changed
+        choice also switches the folders already tracked (setup run again)."""
         only_new = self.chooser.only_new_files()
+        if self.tracked_roots and only_new != self.tracked_only_new:
+            for folder in self.tracked_roots:
+                if only_new and self.win.settings.since_for(folder) is None:
+                    self.win.only_new_from_now(folder)
+                elif not only_new and self.win.settings.since_for(folder) is not None:
+                    self.win.include_older(folder)
+            self.tracked_only_new = only_new
         tracked = []
         for folder, box, count in self.rows:
             if box.isChecked() and box.isEnabled() and self.win.track_folder(folder, only_new=only_new, announce=False):
@@ -4663,6 +4922,7 @@ class JunoWindow(QWidget):
         self.glass = glass.Backdrop(on_change=self.glass_changed, on_theme=lambda theme: self.apply_theme(),
                                     margin=M, width=W, radius=R, full_shape=MAXH) if live_platform else None
         self.glass_live, self.glass_reason = False, 'not shown yet'
+        self.mac_glass, self.mac_glass_on = None, False  # macOS: the system blur under the panel (juno.mac_glass)
         self.edge, self.edge_fade = 1.0, EdgeFade(self)  # the resting shape's rim (0 while the height animates)
         self.setFixedSize(W + 2 * M, MAXH + 2 * M)
         if self.glass is not None:
@@ -4728,6 +4988,9 @@ class JunoWindow(QWidget):
         self._height(BAR)
         self.watch_folders()
         self.apply_theme()
+        if sys.platform == 'darwin':  # Automatic follows the Mac's Light/Dark appearance as it changes
+            QGuiApplication.styleHints().colorSchemeChanged.connect(
+                lambda _: self.apply_theme() if self.settings.get('theme') not in ('dark', 'light') else None)
         self.refresh_status()
         self.set_mode(SEARCH, animate=False)
 
@@ -4757,6 +5020,8 @@ class JunoWindow(QWidget):
         self.search_view.themed()
         if self.glass_live:
             self.glass.set_appearance(self.settings.get('theme'))
+        if self.mac_glass is not None:
+            self.mac_glass.set_theme(pal['name'])
         self.update()
 
     # ------------------------------------------------------------ geometry
@@ -4765,6 +5030,8 @@ class JunoWindow(QWidget):
 
     def _height(self, value):
         self.clip.setGeometry(M, M + BAR, W, max(0, int(value - BAR)))
+        if self.mac_glass is not None:
+            self.mac_glass.set_rect(M, self.height() - M - value, W, value)  # Cocoa: y from the bottom
         previous, self.painted_height = getattr(self, 'painted_height', None), value
         resting = value == self.height_spring.target
         self.sync_glass_busy()
@@ -4965,6 +5232,7 @@ class JunoWindow(QWidget):
         the engine on ``screen``: it captures what is behind the resting rectangle and waits up to 80 ms for the first
         picture. ``visible``: reopen while shown (the rectangle is the window's own)."""
         reason = glass.plain_reason(QGuiApplication.platformName(), bool(self.settings.get('see_through', True)))
+        self.open_mac_glass()
         if reason is None and self.glass is None:
             reason = 'platform'
         hwnd = int(self.winId()) if reason is None else None
@@ -4986,6 +5254,20 @@ class JunoWindow(QWidget):
         self.glass_reason = reason
         if self.current_theme() != self.pal['name']:
             self.apply_theme()
+
+    def open_mac_glass(self):
+        """macOS: the system blur under the panel when See-through panel is on (made on first use)."""
+        if sys.platform != 'darwin' or QGuiApplication.platformName() != 'cocoa':
+            return
+        want = bool(self.settings.get('see_through', True))
+        if want and self.mac_glass is None:
+            self.mac_glass = mac_glass.create(int(self.winId()), R)
+            if self.mac_glass is not None:
+                self.mac_glass.set_theme(self.pal['name'])
+                self._height(self.height_spring.value)
+        if self.mac_glass is not None:
+            self.mac_glass.set_visible(want)
+        self.mac_glass_on = want and self.mac_glass is not None
 
     def other_windows(self):
         """Juno's other visible top-level windows (popover, menu, tooltip, combo list): excluded from captures too."""
@@ -5032,7 +5314,12 @@ class JunoWindow(QWidget):
                 logging.getLogger('juno').warning('Glass painting failed, plain material for this showing: %r', error)
                 self.glass_live, self.glass_reason = False, 'paint failed'
                 self.glass.close()
-        paint_glass(p, rect, R, self.pal, None, 1.0, layer, self.edge)
+        pal = self.pal
+        if self.mac_glass_on:  # a tint over the system blur, light enough to see through and dense enough to read on
+            body = QColor(pal['body'])
+            body.setAlphaF(MAC_GLASS_TINT[pal['name']])
+            pal = dict(pal, body=body)
+        paint_glass(p, rect, R, pal, None, 1.0, layer, self.edge)
 
     # ---------------------------------------------------------------- paint
     def paintEvent(self, event):
@@ -5152,7 +5439,7 @@ class JunoWindow(QWidget):
                  SETTINGS: '↑↓ Pages   ⇥ Into the page   Changes save automatically   Esc Back',
                  SETUP: '↵ Continue   Esc Close (setup resumes next time)'}
         if not self.toasting:
-            self.hints.setText(hints[self.mode])
+            self.hints.setText(shortcut_text(hints[self.mode]))
 
     def text_changed(self, text):
         if self.mode == SEARCH:
@@ -5338,9 +5625,9 @@ class JunoWindow(QWidget):
         self.settings['hotkey'] = text
         self.settings.save()
         if self.tray is not None:
-            self.tray.setToolTip(f'Juno — {text}')
+            self.tray.setToolTip(f'Juno — {hotkey_display(text)}')
         if self.open_action is not None:
-            self.open_action.setText(f'Open Juno\t{text}')
+            self.open_action.setText(f'Open Juno\t{hotkey_display(text)}')
 
     def watch_folders(self):
         """(Re)start watching the tracked folders when auto-indexing is on."""
@@ -5362,7 +5649,7 @@ class JunoWindow(QWidget):
         if self.isVisible() and not self.hiding:
             self.toast(text, color, seconds=6)
         elif self.tray is not None:
-            self.tray.showMessage('Juno', text, app_icon(), 5000)
+            self.tray.showMessage('Juno', words(text), app_icon(), 5000)
 
     def load_layers(self):
         """Read the layer progress from the database off the UI thread (never while a run reports it live)."""
@@ -5633,6 +5920,22 @@ class JunoWindow(QWidget):
         run_job(lambda s: index.include_older(folder), done,
                 lambda error: self.toast(f'Couldn’t include the older files of {name}: {error}', 'red', seconds=8))
 
+    def only_new_from_now(self, folder):
+        """"Only new files from now on" for a folder already tracked: what isn't read yet is skipped (an indexing run
+        stops first, then picks up again)."""
+        index, name = self.index, Path(folder).name
+        if self.indexing:
+            index.cancel.set()
+
+        def done(count):
+            self.refresh_status()
+            if self.mode == SETTINGS:
+                self.settings_view.tracked.load()
+            self.toast(f'{name}: only new files from now on' + (f' · skipped {count:,} older' if count else ''), 'green', seconds=5)
+            self.start_index(quiet=True, roots=[folder])
+        run_job(lambda s: index.only_new_from_now(folder), done,
+                lambda error: self.toast(f'Couldn’t switch {name} to only new files: {error}', 'red', seconds=8))
+
     # ---------------------------------------------------------------- setup
     def start_setup_if_needed(self):
         """At start: a first run (setup not done, no folder tracked) opens in setup. A Juno that already tracks
@@ -5774,6 +6077,23 @@ def tell_to_reopen(names):
             'and reopen, or the change may be undone.') if names else ''
 
 
+def menu_bar_only():
+    """macOS: no Dock icon or app menu, like the tray-only Windows app (the same as LSUIElement in an Info.plist, which
+    the program has no use of when Juno.app's launcher starts it from inside the bundle)."""
+    try:
+        import ctypes
+        objc = ctypes.CDLL('/usr/lib/libobjc.A.dylib')
+        ctypes.CDLL('/System/Library/Frameworks/AppKit.framework/AppKit')
+        objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        send = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(('objc_msgSend', objc))
+        send_int = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(('objc_msgSend', objc))
+        shared = send(objc.objc_getClass(b'NSApplication'), objc.sel_registerName(b'sharedApplication'))
+        send_int(shared, objc.sel_registerName(b'setActivationPolicy:'), 1)  # NSApplicationActivationPolicyAccessory
+    except Exception:
+        logging.getLogger('juno').debug('Could not hide the Dock icon', exc_info=True)
+
+
 def run():
     if startup.sandboxed() and startup.relaunch_outside():
         return 0  # Windows Explorer starts the real Juno; this redirected copy just exits
@@ -5795,6 +6115,8 @@ def run():
     app.setWindowIcon(app_icon())
     startup.register_app()
     app.setQuitOnLastWindowClosed(False)
+    if sys.platform == 'darwin':
+        menu_bar_only()
     app.setStyle('Fusion')
     # Single instance: a second launch just shows the running Juno.
     if send_command({'cmd': 'show'}, reply=False) is not None:
@@ -5813,7 +6135,8 @@ def run():
     try:
         from .hotkey import GlobalHotkey
         hotkey = GlobalHotkey()
-        for combo in dict.fromkeys([window.settings.get('hotkey') or DEFAULT_HOTKEY] + FALLBACK_HOTKEYS):
+        hotkey.on_press = lambda: QTimer.singleShot(0, window.hotkey_pressed)  # macOS; Windows uses HotkeyFilter
+        for combo in dict.fromkeys([wanted_hotkey(window.settings)] + FALLBACK_HOTKEYS):
             try:
                 hotkey.register(combo)
                 window.active_hotkey = combo
@@ -5831,12 +6154,12 @@ def run():
     app.installNativeEventFilter(native)
     app._hotkey = (hotkey, native)
     window.settings_view.show_hotkey()
-    shortcut = window.active_hotkey or 'the tray icon'
+    shortcut = hotkey_display(window.active_hotkey) or 'the tray icon'
 
     tray = QSystemTrayIcon(app_icon(), app)
     tray.setToolTip(f'Juno — {shortcut}')
     menu = QMenu()
-    window.open_action = menu.addAction(f'Open Juno	{window.active_hotkey}', window.show_panel)
+    window.open_action = menu.addAction(f'Open Juno	{hotkey_display(window.active_hotkey)}', window.show_panel)
     menu.addAction('Rescan files', lambda: (window.show_panel(), window.start_index()))
     menu.addAction('Settings', lambda: (window.show_panel(), window.open_settings()))
     menu.addSeparator()
@@ -5858,9 +6181,9 @@ def run():
         QTimer.singleShot(700, lambda: window.start_index(quiet=True, background=True))
     if window.active_hotkey:
         tray.showMessage('Juno is ready' if at_sign_in else 'Juno is running',
-                         f'Press {window.active_hotkey} anywhere to open Juno. Esc hides it.', app_icon(), 4000)
-        if window.active_hotkey != (window.settings.get('hotkey') or DEFAULT_HOTKEY):
-            window.toast(f"{window.settings.get('hotkey')} is used by another app — using {window.active_hotkey}", 'orange', seconds=8)
+                         f'Press {hotkey_display(window.active_hotkey)} anywhere to open Juno. Esc hides it.', app_icon(), 4000)
+        if window.active_hotkey != wanted_hotkey(window.settings):
+            window.toast(f"{hotkey_display(wanted_hotkey(window.settings))} is not available (in use or not allowed) — using {hotkey_display(window.active_hotkey)}", 'orange', seconds=8)
     else:
         window.toast(f'Global shortcut unavailable ({hotkey_error}); use the tray icon.', 'orange', seconds=8)
     return app.exec()

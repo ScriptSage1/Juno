@@ -5,8 +5,14 @@
 <h1 align="center">Juno</h1>
 
 <p align="center">
-  Spotlight-style search for Windows that finds your files by what is <b>in</b> them.<br>
-  Press <b>Ctrl+Alt+L</b> anywhere. Everything is indexed and searched on your PC.
+  Spotlight-style search for <b>Windows and macOS</b> that finds your files by what is <b>in</b> them.<br>
+  Press <b>Ctrl+Alt+L</b> on Windows or <b>⌥Space</b> on a Mac. Everything is indexed and searched on your computer.
+</p>
+
+<p align="center">
+  <a href="https://github.com/ScriptSage1/Juno/releases/latest"><b>Download for Windows</b></a> ·
+  <a href="https://github.com/ScriptSage1/Juno/releases/latest"><b>Download for macOS (.dmg)</b></a> ·
+  <a href="#install-on-a-mac">Mac install guide</a>
 </p>
 
 <p align="center">
@@ -34,7 +40,35 @@ Juno's MCP tools and once using Claude Code's own Glob, Grep, Read and shell.
 <p align="center"><img src="docs/bench-tokens.png" width="880" alt="Tokens per question: 20k with Juno, 58k on its own"></p>
 <p align="center"><img src="docs/bench-question-types.png" width="880" alt="Question types where the two differed"></p>
 
-## Install
+## Downloads
+
+Every build is on the [Releases page](https://github.com/ScriptSage1/Juno/releases/latest), under **Assets**.
+The installers are too large for the repository itself, so they live there rather than in a folder of the code.
+
+| Platform | File | Use it for |
+| --- | --- | --- |
+| Windows 10/11 (64-bit) | `Juno-<version>-win64.zip` | Unzip and run `Juno.exe`. |
+| macOS 12+ (Apple Silicon and Intel) | `Juno-<version>-macos-universal.dmg` | Open it and drag Juno to Applications. |
+| macOS 12+ (Apple Silicon and Intel) | `Juno-<version>-macos-universal.zip` | Used by the one-line installer, `install.sh`. |
+
+On a Mac the quickest way is one Terminal command (see [Install on a Mac](#install-on-a-mac)):
+
+```
+curl -fsSL https://raw.githubusercontent.com/ScriptSage1/Juno/main/install.sh | bash
+```
+
+### Where things are in this repository
+
+| Path | What it is |
+| --- | --- |
+| `juno/` | The app, shared by Windows and macOS. `juno/mac_glass.py` (see-through panel) and `juno/macdialog.py` (native dialogs) are Mac only. |
+| `install.sh` | Mac installer and updater: downloads the newest `.zip` from Releases, or installs a `.dmg`/`.zip` you pass it. |
+| `packaging/build-mac.sh` | Builds `Juno.app` on a Mac and makes the `.dmg` and `.zip`. |
+| `packaging/build.cmd` | Builds the Windows folder and zip. |
+| `.github/workflows/release-mac.yml` | Builds the Mac `.dmg` and `.zip` on GitHub and attaches them to the release when a `v*` tag is pushed. |
+| `tests/` | Unit tests (`tests/test_hotkey.py` covers the Mac shortcuts). |
+
+## Install on Windows
 
 The quickest way: download `Juno-<version>-win64.zip` from [Releases](https://github.com/ScriptSage1/Juno/releases),
 unzip it and run `Juno.exe`. It needs no Python, and search by meaning works straight away (the engine and search
@@ -54,6 +88,61 @@ To use your own llama.cpp build, set `JUNO_LLAMA_DIR` to its folder.
 No administrator rights needed. Juno starts hidden in the tray when you sign in (turn this off in Settings).
 A folder build that needs no Python is made with `packaging\build.cmd` (see `packaging\README.md`).
 
+## Install on a Mac
+
+One app, `Juno.app`, runs on Apple Silicon and Intel Macs (macOS 12 or newer). It is unsigned (no Apple Developer
+account), so it is ad-hoc signed only, and macOS needs a nudge the first time.
+
+**Install or update (recommended).** Run this in Terminal. Run it again later to update to the newest release:
+
+```
+curl -fsSL https://raw.githubusercontent.com/ScriptSage1/Juno/main/install.sh | bash
+```
+
+Files downloaded with curl are not quarantined, so Gatekeeper stays quiet. The script puts `Juno.app` in
+`/Applications` (or `~/Applications`), closes a running Juno, replaces it, and opens it. `JUNO_VERSION=1.2.3` installs a
+specific release.
+
+**From a file you already have.** To install or update from a `.dmg` or `.zip` (a path or a URL), for example one
+shared by a teammate, run `bash install.sh ~/Downloads/Juno-1.2.3-macos-universal.dmg` from a checkout. It does the same
+steps and clears the quarantine flag.
+
+**Or by hand.** Download `Juno-<version>-macos-universal.dmg` (or `.zip`) from [Releases](https://github.com/ScriptSage1/Juno/releases)
+and drag Juno to Applications. A browser download is quarantined, so the first launch says Juno "can't be opened":
+
+- right-click Juno.app → **Open** → **Open**, or
+- in Terminal: `xattr -cr /Applications/Juno.app`, then open it. (On macOS 15 and newer, if right-click → Open shows no
+  Open button, use System Settings → Privacy & Security → **Open Anyway**.)
+
+Juno lives in the menu bar. **⌥Space** (Option and Space) opens it. It needs no permission, and macOS leaves it free. ⌘Space is Spotlight's; to use it
+for Juno, switch Spotlight's shortcut off first (System Settings → Keyboard → Keyboard Shortcuts → Spotlight), then set
+it in Juno's Settings. ⌘⌥Space also works once Finder's "Show Finder search window" shortcut is off. ⌘fn can be typed as
+`"hotkey": "Ctrl+Fn"` in `settings.json`; it needs the Input Monitoring permission (System Settings → Privacy & Security),
+and macOS may require granting it again after each update. If the shortcut is taken, Juno falls back to ⌘⌥Space, then
+⌘⌥⇧Space, then ⌘⌥J. Settings, the index and the log are in
+`~/Library/Application Support/Juno`. To remove Juno, quit it from the menu bar and delete `Juno.app` and that folder.
+
+Setup offers the picture search model (about 1 GB, recommended) next to the search model, so photos can be found by
+describing them. On a Mac the see-through panel uses the system blur (Settings → General → See-through panel), and the
+Automatic theme follows macOS Light or Dark.
+
+**Memory.** On a Mac Juno plans to stay within 25% of the installed memory (it normally uses about 1 GB). When that
+budget is small it drops the picture search first, then shortens the answer model's context, and it declines to load the
+answer model if even that does not fit. Change the share with `"memory_limit_percent"` in `settings.json`.
+
+**Cut a release.** Push a tag named `v<major>.<minor>.<patch>`:
+
+```
+git tag v1.2.3 && git push origin v1.2.3
+```
+
+[.github/workflows/release-mac.yml](.github/workflows/release-mac.yml) builds Apple Silicon and Intel on GitHub's Mac
+runners, joins them into one universal `Juno.app`, ad-hoc signs it (`codesign --force --deep -s -`), and attaches
+`Juno-1.2.3-macos-universal.dmg` and `.zip` to the release. The version comes from the tag (it replaces `__version__` for
+the build only). To build on a Mac yourself, run `packaging/build-mac.sh build` on an Apple Silicon Mac and on an Intel
+Mac, put both `build/mac/dist-*` folders on one of them, then run `packaging/build-mac.sh assemble <version>`. A build
+with only one CPU runs on that kind of Mac only.
+
 ## Use
 
 - **Track folders:** Settings (Ctrl+4) → Tracked folders → Track folder…. New, changed and deleted files are picked up automatically.
@@ -62,6 +151,7 @@ A folder build that needs no Python is made with `packaging\build.cmd` (see `pac
 - **Ask:** Ctrl+2 or Tab. Pick the model at the top right: on this PC, Claude (Pro/Max), ChatGPT (Plus/Pro), an API key, or any OpenAI-compatible server.
   With a cloud model only your question and the passages found for it are sent, after you allow it once per provider.
 - **Shortcut:** Ctrl+Alt+L, falling back to Ctrl+Alt+K or Ctrl+Alt+A if taken. Change it in Settings.
+- **On a Mac** the same keys use ⌘ for Ctrl and ⌥ for Alt (Settings is ⌘4, Ask is ⌘2), the shortcut is ⌥Space, and Juno sits in the menu bar instead of the tray.
 
 ## Connect AI tools (MCP)
 

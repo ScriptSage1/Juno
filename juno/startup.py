@@ -1,4 +1,4 @@
-"""Start Juno when the user signs in to Windows: a shortcut in the Startup folder.
+"""Start Juno when the user signs in to Windows: a shortcut in the Startup folder (on macOS: a LaunchAgent).
 
 A shortcut (rather than a Run registry value) can set the working directory and
 needs no administrator rights. For a clone it launches the repo's .venv pythonw
@@ -9,6 +9,7 @@ Juno.exe ``--startup``. Either way Juno starts hidden in the tray.
 """
 import logging
 import os
+import plistlib
 import subprocess
 import sys
 from pathlib import Path
@@ -177,6 +178,8 @@ def _points_here(found):
 
 def enabled(folder=None):
     """True when the Startup shortcut exists and points at this Juno."""
+    if sys.platform == 'darwin':
+        return _mac_enabled(folder)
     link = Path(folder or startup_folder()) / NAME
     return link.is_file() and _points_here(shortcut.read(link))
 
@@ -184,6 +187,8 @@ def enabled(folder=None):
 def refresh(folder=None):
     """Rewrite the Startup shortcut only when it points at this Juno but is out of date (arguments or icon), so a normal
     start writes nothing to the Startup folder."""
+    if sys.platform == 'darwin':
+        return False
     link = Path(folder or startup_folder()) / NAME
     if not link.is_file():
         return False
@@ -201,7 +206,43 @@ def _shortcut(link, target, arguments, description):
     return link
 
 
+LABEL = 'com.juno.desktop'  # macOS: the LaunchAgent's label and file name
+
+
+def agent_path():
+    return Path.home() / 'Library' / 'LaunchAgents' / f'{LABEL}.plist'
+
+
+def _mac_arguments():
+    """What the LaunchAgent runs: the app's launcher (set by Juno.app) or the frozen program, else this Python."""
+    launcher = os.environ.get('JUNO_APP_LAUNCHER')
+    if launcher:
+        return [launcher, '--startup']
+    if FROZEN:
+        return [sys.executable, '--startup']
+    return [sys.executable, '-m', 'juno', '--startup']
+
+
+def _mac_enable(path=None):
+    path = Path(path or agent_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    agent = {'Label': LABEL, 'ProgramArguments': _mac_arguments(), 'RunAtLoad': True, 'WorkingDirectory': str(REPO),
+             'ProcessType': 'Interactive'}
+    path.write_bytes(plistlib.dumps(agent))
+    return path
+
+
+def _mac_enabled(path=None):
+    path = Path(path or agent_path())
+    try:
+        return plistlib.loads(path.read_bytes()).get('ProgramArguments') == _mac_arguments()
+    except (OSError, ValueError):
+        return False
+
+
 def enable(folder=None):
+    if sys.platform == 'darwin':
+        return _mac_enable(folder)
     folder = Path(folder or startup_folder())
     folder.mkdir(parents=True, exist_ok=True)
     target, arguments = command()
@@ -214,6 +255,8 @@ def start_menu_folder():
 
 def add_to_start_menu(folder=None):
     """The Start menu shortcut that opens Juno (the venv's pythonw, so no console window). Returns its path."""
+    if sys.platform == 'darwin':  # the app is in Applications; there is no Start menu
+        return None
     folder = Path(folder or start_menu_folder())
     folder.mkdir(parents=True, exist_ok=True)
     target, arguments = command(at_sign_in=False)
@@ -227,6 +270,9 @@ def install(settings):
 
 
 def disable(folder=None):
+    if sys.platform == 'darwin':
+        Path(folder or agent_path()).unlink(missing_ok=True)
+        return
     link = Path(folder or startup_folder()) / NAME
     if link.is_file():
         link.unlink()

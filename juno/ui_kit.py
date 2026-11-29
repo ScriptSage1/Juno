@@ -2,11 +2,13 @@
 import ctypes
 import math
 import os
+import re
+import sys
 import time
 from io import BytesIO
 
 from PySide6.QtCore import QAbstractNativeEventFilter, QByteArray, QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QGuiApplication, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
+from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
                            QPen, QPixmap, QRadialGradient)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QAbstractButton
@@ -38,7 +40,24 @@ RIM = dict(base=0.07, tl=0.95, br=0.45, width=38, pen=1.25, dark_line=0.24, high
 GLOW = [QColor('#FF7A59'), QColor('#FFB38A'), QColor('#F25C8A'), QColor('#A65BD9'), QColor('#FFC857'), QColor('#FF7A59')]
 
 
+MAC = sys.platform == 'darwin'
+# Juno's sizes are Windows points (96 dpi). macOS draws a point as one pixel (72 dpi), which makes text a quarter smaller
+# and buttons too short for their corner radius (Qt then drops the radius), so on a Mac every size is scaled back up.
+POINT_SCALE = 96 / 72 if MAC else 1.0
+_POINTS = re.compile(r'(\d+(?:\.\d+)?)pt\b')
+
+
+def pt(css):
+    """``css`` (a style sheet or HTML) with its point sizes in Windows points, as designed, on every system."""
+    if POINT_SCALE == 1.0:
+        return css
+    return _POINTS.sub(lambda m: f'{float(m.group(1)) * POINT_SCALE:.4g}pt', css)
+
+
 def system_dark():
+    if MAC:
+        hints = QGuiApplication.styleHints() if QGuiApplication.instance() else None
+        return hints is None or hints.colorScheme() != Qt.ColorScheme.Light
     if os.name != 'nt':
         return True
     try:
@@ -62,15 +81,16 @@ def rgba(color, alpha=None):
 def stylesheet(p):
     t, s, f, fs, sep, acc = rgba(p['text']), rgba(p['secondary']), rgba(p['fill']), rgba(p['fill_strong']), rgba(p['separator']), rgba(p['accent'])
     on = rgba(p['accent_text'])
-    return f"""
-* {{ font-family: 'Segoe UI Variable Text', 'Segoe UI'; font-size: 10pt; color: {t}; }}
+    text, display = (', '.join(f"'{name}'" for name in families) for families in (text_families(), display_families()))
+    return pt(f"""
+* {{ font-family: {text}; font-size: 10pt; color: {t}; }}
 QWidget#clear, QScrollArea, QScrollArea > QWidget > QWidget, QStackedWidget, QWidget#qt_scrollarea_viewport {{ background: transparent; border: none; }}
 QLabel#secondary {{ color: {s}; }}
 QLabel#caption {{ color: {s}; font-size: 9pt; }}
 QLabel#section {{ color: {s}; font-size: 9pt; font-weight: 600; }}
 QLabel#title {{ font-size: 13.5pt; font-weight: 600; }}
 QLabel#hero {{ font-size: 15pt; font-weight: 600; }}
-QLineEdit#search {{ background: transparent; border: none; font-family: 'Segoe UI Variable Display', 'Segoe UI'; font-size: 17pt;
+QLineEdit#search {{ background: transparent; border: none; font-family: {display}; font-size: 17pt;
                    font-weight: 300; selection-background-color: {rgba(p['accent'], .45)}; padding: 0; }}
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextBrowser {{ background: {f}; border: 1px solid {sep}; border-radius: 8px;
      padding: 5px 9px; selection-background-color: {rgba(p['accent'], .45)}; }}
@@ -97,6 +117,7 @@ QPushButton#ghost {{ background: transparent; border: none; border-radius: 13px;
 QPushButton#ghost:hover {{ background: {fs}; }}
 QLabel#name {{ font-weight: 600; }}
 QLabel#badge {{ background: {fs}; border-radius: 7px; padding: 1px 7px; color: {s}; font-size: 8.5pt; font-weight: 600; }}
+QLabel#recommended {{ background: {rgba(p['accent'], .16)}; border-radius: 7px; padding: 1px 7px; color: {acc}; font-size: 8.5pt; font-weight: 600; }}
 QLabel#bubble {{ background: {rgba(p['accent'], .20)}; border-radius: 14px; padding: 8px 13px; font-size: 10.5pt; }}
 QPushButton#pill {{ background: {f}; border: 1px solid {sep}; border-radius: 14px; padding: 5px 13px; }}
 QPushButton#pill:hover {{ background: {fs}; }}
@@ -106,7 +127,7 @@ QPushButton#source[used="false"] {{ color: {s}; }}
 QFrame#sourcerow {{ background: {f}; border: 1px solid {sep}; border-radius: 9px; }}
 QFrame#sourcerow:hover {{ background: {fs}; }}
 QCheckBox::indicator {{ width: 15px; height: 15px; border-radius: 4px; border: 1px solid {rgba(p['tertiary'])}; background: {f}; }}
-QCheckBox::indicator:checked {{ background: {acc}; border-color: {acc}; }}
+QCheckBox::indicator:checked {{ background: {acc}; border-color: {acc}; image: url({check_mark(p['accent_text'])}); }}
 QRadioButton {{ spacing: 9px; }}
 QRadioButton::indicator {{ width: 15px; height: 15px; border-radius: 8px; border: 1px solid {rgba(p['tertiary'])}; background: {f}; }}
 QRadioButton::indicator:checked {{ width: 9px; height: 9px; background: {on}; border: 4px solid {acc}; }}
@@ -119,7 +140,11 @@ QToolTip {{ background: {rgba(p['tint'], 1)}; color: {t}; border: 1px solid {sep
 QMenu {{ background: {rgba(p['tint'], 1)}; border: 1px solid {sep}; border-radius: 8px; padding: 4px; }}
 QMenu::item {{ padding: 6px 18px; border-radius: 5px; }}
 QMenu::item:selected {{ background: {acc}; color: {on}; }}
-"""
+""") + MAC_SHEET
+
+
+# The system font's lines are a little shorter than Segoe's: the filter pills need this height to keep their round ends.
+MAC_SHEET = 'QPushButton#filter { min-height: 18px; }\n' if MAC else ''
 
 
 # -------------------------------------------------------------------- motion
@@ -137,6 +162,9 @@ class Motion:
                 system = not value.value
             except Exception:
                 pass
+        elif MAC:
+            from . import mac_glass
+            system = mac_glass.reduce_motion()
         cls.reduced = bool(settings.get('reduce_motion')) or system
 
 
@@ -428,13 +456,24 @@ class Loop(QObject):
 
 
 # --------------------------------------------------------------------- icons
+def _gear_svg(teeth=8, outer=10.2, inner=7.6, hub=3.1):
+    """An outline gear in the same stroke weight as the other line icons (a filled gear reads as a blot when small)."""
+    points, step = [], 2 * math.pi / teeth
+    for n in range(teeth):
+        a = n * step - math.pi / 2
+        for angle, radius in ((a - step * 0.30, inner), (a - step * 0.17, outer), (a + step * 0.17, outer), (a + step * 0.30, inner)):
+            points.append(f'{12 + radius * math.cos(angle):.2f} {12 + radius * math.sin(angle):.2f}')
+    return (f'<path d="M{" L".join(points)}Z" fill="none" stroke="C" stroke-width="1.9" stroke-linejoin="round"/>'
+            f'<circle cx="12" cy="12" r="{hub}" fill="none" stroke="C" stroke-width="1.9"/>')
+
+
 SVG = {
     'search': '<circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="C" stroke-width="2.2"/><path d="M15.5 15.5 L21 21" stroke="C" stroke-width="2.4" stroke-linecap="round"/>',
     'sparkle': '<path d="M12 2.5 C12.8 7.6 14.6 9.6 20 10.5 C14.6 11.4 12.8 13.4 12 18.5 C11.2 13.4 9.4 11.4 4 10.5 C9.4 9.6 11.2 7.6 12 2.5Z" fill="C"/>'
                '<path d="M19 15 C19.3 17 20 17.7 22 18 C20 18.3 19.3 19 19 21 C18.7 19 18 18.3 16 18 C18 17.7 18.7 17 19 15Z" fill="C"/>',
     'graph': '<circle cx="6" cy="17" r="2.6" fill="C"/><circle cx="18" cy="17" r="2.6" fill="C"/><circle cx="12" cy="6" r="2.8" fill="C"/>'
              '<path d="M12 6 L6 17 M12 6 L18 17 M6 17 L18 17" stroke="C" stroke-width="1.6" fill="none"/>',
-    'gear': '<path d="M12 8.6a3.4 3.4 0 1 0 0 6.8a3.4 3.4 0 0 0 0-6.8Zm8.2 4.6l1.9 1.5-1.9 3.3-2.3-.9a7.4 7.4 0 0 1-1.8 1l-.3 2.4h-3.8l-.4-2.4a7 7 0 0 1-1.7-1l-2.3.9-1.9-3.3 1.9-1.5a7 7 0 0 1 0-2.1L3.7 9.7l1.9-3.3 2.3.9a7.4 7.4 0 0 1 1.8-1l.3-2.4h3.8l.4 2.4a7 7 0 0 1 1.7 1l2.3-.9 1.9 3.3-1.9 1.5a7 7 0 0 1 0 2.1Z" fill="C" fill-rule="evenodd"/>',
+    'gear': _gear_svg(),
     'folder': '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h8.4A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5Z" fill="C"/>',
     'open': '<path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5" fill="none" stroke="C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     'copy': '<rect x="8" y="8" width="11" height="12" rx="2" fill="none" stroke="C" stroke-width="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8" fill="none" stroke="C" stroke-width="2"/>',
@@ -448,6 +487,7 @@ SVG = {
     'server': '<rect x="4" y="4" width="16" height="6.5" rx="2" fill="none" stroke="C" stroke-width="1.9"/><rect x="4" y="13.5" width="16" height="6.5" rx="2" fill="none" stroke="C" stroke-width="1.9"/><circle cx="8" cy="7.25" r="1.2" fill="C"/><circle cx="8" cy="16.75" r="1.2" fill="C"/>',
     'check': '<path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="C" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
     'chevron_down': '<path d="M6 9l6 6 6-6" fill="none" stroke="C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+    'check': '<path d="M5.5 12.5l4.2 4.2L18.5 7.5" fill="none" stroke="C" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>',
     'plus': '<path d="M12 5v14M5 12h14" stroke="C" stroke-width="2.2" stroke-linecap="round"/>',
     'lock': '<rect x="5" y="10.5" width="14" height="10" rx="2.2" fill="C"/><path d="M8.3 10.5V8a3.7 3.7 0 0 1 7.4 0v2.5" fill="none" stroke="C" stroke-width="2"/>',
     'note': '<path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" fill="C"/><path d="M8.5 12h7M8.5 15.5h7" stroke="#000" stroke-opacity=".35" stroke-width="1.5" stroke-linecap="round"/>',
@@ -474,6 +514,15 @@ def icon_pixmap(name, size, color, dpr=None):
     return _icon_cache[key]
 
 
+def check_mark(color):
+    """A PNG of the tick for checked boxes, in ``color`` (style sheets take images from files only)."""
+    import tempfile
+    path = os.path.join(tempfile.gettempdir(), f'juno-check-{QColor(color).name()[1:]}.png')
+    if not os.path.exists(path):
+        icon_pixmap('check', 15, QColor(color), 2.0).toImage().save(path)
+    return path.replace('\\', '/')
+
+
 def icon(name, size, color, dpr=None):
     return QIcon(icon_pixmap(name, size, color, dpr))
 
@@ -488,6 +537,17 @@ _logo_cache = {}
 TEXT_FAMILIES = ['Segoe UI Variable Text', 'Segoe UI']  # Windows 11's UI font, Windows 10's otherwise
 
 
+def text_families():
+    """The UI font: Segoe UI on Windows, the system font (San Francisco) on a Mac."""
+    if MAC and QGuiApplication.instance():
+        return [QFontDatabase.systemFont(QFontDatabase.GeneralFont).family()]
+    return TEXT_FAMILIES
+
+
+def display_families():
+    return text_families() if MAC else ['Segoe UI Variable Display', 'Segoe UI']
+
+
 def tune_text(dpr):
     """Set the application font's rendering for a screen with pixel ratio ``dpr``.
 
@@ -498,9 +558,10 @@ def tune_text(dpr):
     font = QGuiApplication.font()
     hinting = QFont.PreferFullHinting if abs(dpr - round(dpr)) < 0.01 else QFont.PreferVerticalHinting
     strategy = QFont.StyleStrategy(QFont.PreferAntialias | QFont.PreferQuality)
-    if font.families()[:2] == TEXT_FAMILIES and font.hintingPreference() == hinting and font.styleStrategy() == strategy:
+    families = text_families()
+    if font.families()[:len(families)] == families and font.hintingPreference() == hinting and font.styleStrategy() == strategy:
         return False
-    font.setFamilies(TEXT_FAMILIES)
+    font.setFamilies(families)
     font.setHintingPreference(hinting)
     font.setStyleStrategy(strategy)
     QGuiApplication.setFont(font)
@@ -510,7 +571,7 @@ def tune_text(dpr):
 def text_font(points, weight=None):
     """A font for text drawn by hand in a paintEvent, rendered like the widgets' text (see tune_text)."""
     font = QFont(QGuiApplication.font())
-    font.setPointSizeF(points)
+    font.setPointSizeF(points * POINT_SCALE)
     if weight is not None:
         font.setWeight(weight)
     return font

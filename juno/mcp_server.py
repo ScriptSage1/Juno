@@ -209,6 +209,9 @@ def recent_calls(home, count=50):
 # ------------------------------------------------------------------ consent
 def message_box_ask(name):
     """Ask in a Windows message box (always on top, defaults to No). True / False, or None when it can't be shown."""
+    if sys.platform == 'darwin':
+        from . import macdialog
+        return macdialog.ask(name)
     if os.name != 'nt':
         return None
     try:

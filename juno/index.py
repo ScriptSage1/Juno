@@ -45,6 +45,8 @@ log = logging.getLogger('juno')
 RRF_K = 60
 PHRASE_BOOST = 1.0  # per identifier a passage contains exactly; fused RRF scores stay below 2 / RRF_K
 IDENTIFIER_SEMANTIC_WEIGHT = 0.25  # meaning search knows little about codes and numbers: it votes less for them
+EMBED_PAGE = 2000  # passages read from the database at a time while embedding
+MATRIX_REFRESH_SECONDS = 60  # while indexing, meaning search reloads the vectors at most this often
 CONTEXT_EMBED_EVERY = 25  # re-embed passages in batches while writing their AI contexts for a large folder
 SEMANTIC_BAND = 0.06  # meaning matches must be this close to the best one (EmbeddingGemma cosine)
 ENRICH_VERSION = 'header-v1'  # bump when chunk headers change: search text is rebuilt and passages re-embedded
@@ -438,6 +440,7 @@ class Index:
         self.cancel = threading.Event()
         self._lock = threading.Lock()
         self._vectors = (None, None, None, None)  # (version, ids, matrix, which rows are picture vectors)
+        self._matrix_built = 0.0
         self._pause_check = None  # while a background update runs: True when it should pause (on battery)
         self._interval = 10
         self._query_cache = {}  # query vectors, and recent search results (see search)
@@ -498,6 +501,27 @@ class Index:
             try:
                 with con:
                     count = con.execute("UPDATE files SET status='pending', error='' WHERE root=? AND status='skipped'", (key,)).rowcount
+                    con.execute('DELETE FROM meta WHERE key=?', ('since_baseline:' + key,))
+            finally:
+                con.close()
+        return count
+
+    def only_new_from_now(self, folder, when=None):
+        """Switch a tracked ``folder`` that includes everything to "only new files from now on" (settings saved): its
+        files not fully read yet become 'skipped' (found by name only, read once they change); files already read
+        stay as they are. Waits while an update runs. Returns how many files were skipped."""
+        self.settings.set_since(folder, when)
+        self.settings.save()
+        key = str(Path(os.path.realpath(folder)))
+        with self._lock:
+            con = connect(self.db_path)
+            try:
+                with con:
+                    count = con.execute(
+                        "UPDATE files SET status='skipped', error='' WHERE root=? AND (status='pending' OR (status='ok' AND "
+                        "path IN (SELECT path FROM layers WHERE status='pending')))", (key,)).rowcount
+                    con.execute("DELETE FROM layers WHERE status='pending' AND path IN "
+                                "(SELECT path FROM files WHERE root=? AND status='skipped')", (key,))
                     con.execute('DELETE FROM meta WHERE key=?', ('since_baseline:' + key,))
             finally:
                 con.close()
@@ -1374,16 +1398,25 @@ class Index:
                 con.execute('DELETE FROM vectors')
                 con.execute('INSERT OR REPLACE INTO meta VALUES(?,?)', ('embed_signature', signature))
         # Embed what keyword search sees too: the passage with its header (and AI context, when on).
-        rows = list(con.execute('SELECT s.id, s.path, f.text FROM segments s JOIN fts f ON f.rowid = s.id '
-                                f'LEFT JOIN vectors v ON v.segment_id=s.id WHERE v.segment_id IS NULL AND {NOT_SKIPPED}'))
-        done = 0
+        # Read in pages by id: a large index has millions of passages waiting, far too many to hold in memory at once.
+        missing = (f'FROM segments s JOIN fts f ON f.rowid = s.id LEFT JOIN vectors v ON v.segment_id=s.id '
+                   f'WHERE v.segment_id IS NULL AND {NOT_SKIPPED}')
+        total = con.execute(f'SELECT count(*) {missing}').fetchone()[0]
+        done, last = 0, -1
         plan = getattr(embedder, 'plan', None)  # a small job goes through the search server, a larger one to the index server
-        size = plan(len(rows)) if plan is not None and rows else embedder.batch
-        for start in range(0, len(rows), size):
+        size = plan(total) if plan is not None and total else embedder.batch
+        page = []
+        while True:
             if self._stopping():
                 break
-            batch = rows[start:start + size]
-            progress({'phase': 'embedding', 'done': done, 'total': len(rows), 'current': batch[0][1]})
+            if not page:
+                page = con.execute(f'SELECT s.id, s.path, f.text {missing} AND s.id > ? ORDER BY s.id LIMIT ?',
+                                   (last, max(size, EMBED_PAGE))).fetchall()
+                if not page:
+                    break
+                last = page[-1][0]
+            batch, page = page[:size], page[size:]
+            progress({'phase': 'embedding', 'done': done, 'total': total, 'current': batch[0][1]})
             try:
                 vectors = embedder.embed_documents([text for _, _, text in batch], [Path(p).stem for _, p, _ in batch])
             except Exception as exc:
@@ -1677,16 +1710,27 @@ class Index:
     def _matrix(self, con):
         """(segment ids, unit vectors as a matrix, which rows are picture vectors), rebuilt when vectors change."""
         version = (con.execute("SELECT value FROM meta WHERE key='vectors_version'").fetchone() or [None])[0]
-        if self._vectors[0] != version or self._vectors[1] is None:
-            ids, rows, visual = [], [], []
-            for segment_id, blob, kind in con.execute('SELECT v.segment_id, v.vector, s.kind FROM vectors v '
-                                                      'LEFT JOIN segments s ON s.id = v.segment_id'):
-                ids.append(segment_id)
-                rows.append(np.frombuffer(blob, dtype=np.float32))
-                visual.append(kind == 'picture')
-            dims = {r.size for r in rows}
-            matrix = np.vstack(rows) if rows and len(dims) == 1 else None
-            self._vectors = (version, np.asarray(ids), matrix, np.asarray(visual, dtype=bool))
+        stale = self._vectors[0] != version or self._vectors[1] is None
+        if stale and self._vectors[1] is not None and self._lock.locked() and \
+                time.monotonic() - self._matrix_built < MATRIX_REFRESH_SECONDS:
+            stale = False  # indexing adds vectors every few seconds: reloading them all for each search is too slow
+        if stale:
+            self._vectors = (None, None, None, None)  # let the old matrix go before the new one is built
+            count, dim, dims = con.execute('SELECT count(*), max(dim), count(DISTINCT dim) FROM vectors').fetchone()
+            ids, visual = np.empty(count, dtype=np.int64), np.zeros(count, dtype=bool)
+            matrix = np.empty((count, dim), dtype=np.float32) if count and dims == 1 else None
+            number = -1
+            for number, (segment_id, blob, kind) in enumerate(con.execute(
+                    'SELECT v.segment_id, v.vector, s.kind FROM vectors v LEFT JOIN segments s ON s.id = v.segment_id')):
+                if number >= count:
+                    break  # a vector stored since the count: picked up next time
+                ids[number], visual[number] = segment_id, kind == 'picture'
+                if matrix is not None:
+                    matrix[number] = np.frombuffer(blob, dtype=np.float32)
+            rows = number + 1  # vectors deleted since the count leave fewer rows
+            matrix = matrix[:rows] if matrix is not None and rows else None
+            self._vectors = (version, ids[:rows], matrix, visual[:rows])
+            self._matrix_built = time.monotonic()
         return self._vectors[1], self._vectors[2], self._vectors[3]
 
     def _semantic(self, con, query, pool, embedder, band=SEMANTIC_BAND, scope=None, pictures=True):

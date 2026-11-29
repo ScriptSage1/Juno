@@ -70,6 +70,24 @@ class FakeBase(unittest.TestCase):
         self.addCleanup(patch.stop)
 
 
+class MemoryBudgetTests(unittest.TestCase):
+    def test_no_limit_off_the_mac_unless_set(self):
+        with mock.patch.object(runtime.sys, 'platform', 'win32'):
+            self.assertIsNone(runtime.memory_budget_mib({}))
+            self.assertIsNotNone(runtime.memory_budget_mib({'memory_limit_percent': 25}))
+
+    def test_budget_drops_pictures_then_shortens_the_answer_context_then_refuses(self):
+        with mock.patch.object(runtime, 'memory_budget_mib', return_value=2048):
+            self.assertEqual(runtime.fit_budget('index', {}, True), ({}, True))
+        with mock.patch.object(runtime, 'memory_budget_mib', return_value=1800):
+            self.assertEqual(runtime.fit_budget('index', {}, True)[1], False)
+        with mock.patch.object(runtime, 'memory_budget_mib', return_value=4000):
+            self.assertEqual(runtime.answer_context(runtime.fit_budget('answer', {}, False)[0]), 4096)
+        with mock.patch.object(runtime, 'memory_budget_mib', return_value=2500):
+            with self.assertRaises(runtime.ServerError):
+                runtime.fit_budget('answer', {}, False)
+
+
 class TextTests(FakeBase):
     def test_query_vector_has_768_numbers_of_unit_length_and_the_key_stays_off_the_command_line(self):
         vector = self.embedder.embed_query('tax return 2024')
