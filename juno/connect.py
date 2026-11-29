@@ -354,11 +354,19 @@ class JsonTool(Tool):
 
 
 def _appdata():
-    return Path(os.environ.get('APPDATA') or Path.home() / 'AppData' / 'Roaming')
+    if os.environ.get('APPDATA'):
+        return Path(os.environ['APPDATA'])
+    if sys.platform == 'darwin':  # ~/Library/Application Support holds what %APPDATA% and %LOCALAPPDATA% do
+        return Path.home() / 'Library' / 'Application Support'
+    return Path.home() / 'AppData' / 'Roaming'
 
 
 def _localappdata():
-    return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local')
+    if os.environ.get('LOCALAPPDATA'):
+        return Path(os.environ['LOCALAPPDATA'])
+    if sys.platform == 'darwin':
+        return _appdata()
+    return Path.home() / 'AppData' / 'Local'
 
 
 class ClaudeDesktop(JsonTool):

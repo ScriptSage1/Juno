@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -62,7 +63,7 @@ DEFAULTS = {
     'reduce_motion': False,
     'theme': 'system',           # 'system' (Automatic) | 'dark' | 'light'
     'see_through': True,         # live glass: the panel shows what is behind it (off = the plain, opaque material)
-    'hotkey': 'Ctrl+Alt+L',      # change in Settings; falls back if another app owns it
+    'hotkey': 'Alt+Space' if sys.platform == 'darwin' else 'Ctrl+Alt+L',      # change in Settings; falls back if another app owns it
     'sidebar_collapsed': False,
     # Start with Windows: turned on once at first launch; after that only the Settings switch changes it.
     'start_with_windows_configured': False,
@@ -74,9 +75,18 @@ _lock = threading.Lock()
 _move_failed = set()
 
 
+def app_data_root():
+    """The per-user folder Juno's data folder lives in: %LOCALAPPDATA% on Windows, ~/Library/Application Support on macOS."""
+    if os.environ.get('LOCALAPPDATA'):
+        return Path(os.environ['LOCALAPPDATA'])
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Application Support'
+    return Path.home()
+
+
 def data_home():
     base = os.environ.get('JUNO_HOME')
-    path = Path(base) if base else move_from_alfred(Path(os.environ.get('LOCALAPPDATA') or str(Path.home())))
+    path = Path(base) if base else move_from_alfred(app_data_root())
     path.mkdir(parents=True, exist_ok=True)
     return path
 

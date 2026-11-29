@@ -3,15 +3,19 @@
 Juno only reads files inside folders the user tracks. Symlinks, junctions,
 hidden/system entries, dot-folders and files that look like credentials are
 never indexed, and folders that would expose the whole system (a drive root,
-the user profile itself, Windows, Program Files, AppData) cannot be tracked.
+the user profile itself, Windows, Program Files, AppData; on macOS ~/Library and the system folders) cannot be tracked.
 """
 import os
 import re
+import sys
 from pathlib import Path
 
 REPARSE = 0x400          # FILE_ATTRIBUTE_REPARSE_POINT (symlinks, junctions)
 HIDDEN_SYSTEM = 0x2 | 0x4
 SKIP_DIRS = {'node_modules', '__pycache__', '$recycle.bin', 'system volume information', 'appdata'}
+# On a Mac an app, framework or bundle is a folder of program files, and a Python environment can sit anywhere: not documents.
+MAC_SKIP_SUFFIXES = ('.app', '.framework', '.bundle', '.photoslibrary', '.xcarchive')
+MAC_SKIP_DIRS = {'site-packages', '_internal'}  # _internal: a packaged Python app's runtime (PyInstaller)
 SECRET_SUFFIXES = {'.pem', '.key', '.pfx', '.p12', '.kdbx', '.keychain', '.ovpn', '.gpg', '.asc', '.jks', '.keystore', '.ppk'}
 SECRET_NAMES = re.compile(r'(^id_(rsa|dsa|ecdsa|ed25519)\b)|(^\.?env(\..*)?$)|(^\.(netrc|npmrc|pypirc|git-credentials)$)'
                           r'|password|passwd|secret|credential|private[_-]?key|api[_-]?key|token', re.I)
@@ -54,7 +58,10 @@ def looks_secret(name):
 
 
 def skip_dir(name):
-    return name.startswith('.') or name.lower() in SKIP_DIRS
+    lowered = name.lower()
+    if sys.platform == 'darwin' and (lowered.endswith(MAC_SKIP_SUFFIXES) or lowered in MAC_SKIP_DIRS):
+        return True
+    return name.startswith('.') or lowered in SKIP_DIRS
 
 
 def _known_folder(name):
@@ -76,6 +83,8 @@ def forbidden_reason(folder, data_home=None):
     if canonical(real) == canonical(home):
         return 'For privacy, Juno won’t track your whole user folder. Choose Downloads, Documents, Pictures or another folder.'
     blocked = [home / 'AppData'] + [p for p in (_known_folder(n) for n in ('windows', 'program_files', 'program_files_x86', 'program_data')) if p]
+    if sys.platform == 'darwin':
+        blocked += [home / 'Library'] + [Path(p) for p in ('/System', '/Library', '/Applications', '/usr', '/bin', '/sbin', '/etc')]
     if data_home:
         blocked.append(Path(data_home))
     for place in blocked:

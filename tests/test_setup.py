@@ -123,13 +123,13 @@ class SetupFlowTests(SetupBase):
         settle()
         self.enter()
         self.assertEqual(self.view.step, 1)
-        self.assertEqual(self.win.setup_title.text(), 'Search by meaning')
+        self.assertEqual(self.win.setup_title.text(), 'Search by meaning and pictures')
         self.assertEqual([Path(f) for f in self.win.settings['tracked_folders']], [self.places['Documents'], self.places['Desktop']])
         self.assertEqual(self.win.settings['folder_since'], {})
         total = sum(models.size_of(key) for key in self.needs)
         self.assertEqual(self.view.download_row.title.text(), f'Download the search model ({total / 1e6:,.0f} MB, once)')
         self.enter()
-        self.assertEqual(self.started, self.needs)
+        self.assertEqual(self.started, self.needs + [self.ui.PICTURE_MODEL])
         self.assertTrue(self.win.settings['model_download_asked'])
         self.assertEqual(self.view.step, 2)
         self.enter()
@@ -210,7 +210,8 @@ class SetupFlowTests(SetupBase):
         self.win.start_setup_if_needed()
         settle()
         self.view.go(2, 1)
-        self.assertEqual(self.view.keycaps.keys, ['Ctrl', 'Alt', 'L'])
+        mac = sys.platform == 'darwin'
+        self.assertEqual(self.view.keycaps.keys, ['⌘ Command', '⌥ Option', 'L'] if mac else ['Ctrl', 'Alt', 'L'])
         with mock.patch.object(self.win, 'isVisible', return_value=True), mock.patch.object(self.win, 'toggle_panel') as toggle:
             self.win.hotkey_pressed()
             toggle.assert_not_called()
@@ -226,7 +227,7 @@ class SetupFlowTests(SetupBase):
         self.win.start_setup_if_needed()
         self.view.go(2, 1)
         self.assertFalse(self.view.recorder.isHidden())
-        self.assertIn('icon near the clock', self.view.try_note.text())
+        self.assertIn(self.ui.words('icon near the clock'), self.view.try_note.text())
 
 
 class SetupReadyTests(SetupBase):
@@ -239,6 +240,25 @@ class SetupReadyTests(SetupBase):
         self.assertFalse(self.view.ready.isHidden())
         self.assertTrue(self.view.download_card.isHidden())
         self.enter()
+        self.assertEqual(self.started, [self.ui.PICTURE_MODEL])  # the picture model is on (Recommended) and not here yet
+
+    def test_picture_model_can_be_left_out(self):
+        self.win.start_setup_if_needed()
+        settle()
+        self.enter()
+        self.assertFalse(self.view.pictures_card.isHidden())
+        self.view.pictures.setChecked(False)
+        self.enter()
+        self.assertEqual(self.started, [])
+
+    def test_picture_model_already_here(self):
+        with mock.patch.object(models, 'state', lambda key, home=None: {'where': 'juno', 'size': 1, 'downloadable': True}):
+            self.win.start_setup_if_needed()
+            settle()
+            self.enter()
+            self.assertTrue(self.view.pictures_card.isHidden())
+            self.assertFalse(self.view.pictures_ready.isHidden())
+            self.enter()
         self.assertEqual(self.started, [])
 
     def test_run_setup_again_shows_tracked_folders(self):
@@ -248,6 +268,23 @@ class SetupReadyTests(SetupBase):
         settle()
         self.assertIn(('Pictures', True, False), self.rows())
         self.assertEqual(self.win.mode, self.ui.SETUP)
+
+    def test_run_setup_again_switches_tracked_folders_to_only_new(self):
+        folder = self.places['Documents']
+        self.win.settings['tracked_folders'] = [str(folder)]
+        self.win.settings['setup_done'] = True
+        self.win.run_setup()
+        settle()
+        for _, box, _ in self.view.rows:
+            if box.isEnabled():
+                box.setChecked(False)
+        self.assertTrue(self.view.chooser.isEnabled())  # usable with nothing new ticked
+        self.view.chooser.only_new.setChecked(True)
+        self.enter()
+        self.assertTrue(wait_for(lambda: self.win.settings.since_for(folder) is not None))
+        self.win.run_setup()
+        settle()
+        self.assertTrue(self.view.chooser.only_new_files())  # shows how the tracked folders are now
 
 
 class ChooserTests(SetupBase):
@@ -354,6 +391,32 @@ class AdoptIndexTests(unittest.TestCase):
                 index.update()
                 self.assertEqual([r['filename'] for r in index.search('pelican roster', mode='keyword')], ['a.txt'])
                 self.assertEqual(index.folder_stats()[str(base / 'Parent')]['full'], 1)
+            finally:
+                index.close()
+
+    def test_only_new_from_now_skips_what_is_not_read_yet(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            folder = Path(os.path.realpath(tmp)) / 'Docs'
+            folder.mkdir()
+            (folder / 'read.txt').write_text('heron ledger', encoding='utf-8')
+            (folder / 'waiting.txt').write_text('osprey ledger', encoding='utf-8')
+            settings = config.load(Path(os.path.realpath(tmp)) / 'home')
+            settings['tracked_folders'] = [str(folder)]
+            index = Index(settings)
+            try:
+                index.update()
+                con = connect(index.db_path)
+                with con:
+                    con.execute("UPDATE files SET status='pending' WHERE path=?", (str(folder / 'waiting.txt'),))
+                con.close()
+                self.assertEqual(index.only_new_from_now(folder), 1)
+                self.assertIsNotNone(settings.since_for(folder))
+                (folder / 'new.txt').write_text('egret ledger', encoding='utf-8')
+                index.update()
+                con = connect(index.db_path)
+                status = dict(con.execute('SELECT path, status FROM files'))
+                con.close()
+                self.assertEqual([status[str(folder / n)] for n in ('read.txt', 'waiting.txt', 'new.txt')], ['ok', 'skipped', 'ok'])
             finally:
                 index.close()
 

@@ -1,0 +1,73 @@
+name: Release for macOS
+
+# Push a tag such as v1.2.3: builds Juno.app for Apple Silicon and Intel, joins them into one universal app, signs it
+# ad hoc, and attaches the .dmg and .zip to the GitHub Release for that tag. The version comes from the tag.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'  # onnxruntime has no Intel Mac wheels for newer versions
+      - name: Version from the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          case "$version" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "Tag $GITHUB_REF_NAME is not v<major>.<minor>.<patch>"; exit 1;; esac
+          echo "JUNO_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: build/mac/cache
+          key: juno-models-${{ hashFiles('juno/models.py') }}
+      - name: Build
+        run: ./packaging/build-mac.sh build
+      - name: Self-test
+        run: |
+          build/mac/dist-${{ matrix.arch }}/Juno/Juno --selftest --selftest-log "$RUNNER_TEMP/selftest.log" \
+            || { cat "$RUNNER_TEMP/selftest.log"; exit 1; }
+      - name: Keep the build
+        run: tar -C build/mac -cf "$RUNNER_TEMP/dist-${{ matrix.arch }}.tar" dist-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist-${{ matrix.arch }}.tar
+          retention-days: 1
+          compression-level: 0
+
+  release:
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version from the tag
+        run: echo "JUNO_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/parts
+      - name: Join the two builds into Juno.app, sign it, make the .dmg and .zip
+        run: |
+          mkdir -p build/mac
+          for part in "$RUNNER_TEMP"/parts/*/*.tar; do tar -C build/mac -xf "$part"; done
+          ./packaging/build-mac.sh assemble "$JUNO_VERSION"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files="build/mac/Juno-$JUNO_VERSION-macos-universal.dmg build/mac/Juno-$JUNO_VERSION-macos-universal.zip"
+          gh release create "$GITHUB_REF_NAME" --title "Juno $JUNO_VERSION" --generate-notes $files \
+            || gh release upload "$GITHUB_REF_NAME" --clobber $files

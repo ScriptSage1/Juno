@@ -19,8 +19,10 @@ the file is put in place, and show nothing themselves: they report bytes through
 import hashlib
 import json
 import os
+import platform
 import shutil
 import sys
+import tarfile
 import threading
 import types
 import urllib.error
@@ -69,6 +71,16 @@ BUILD = {'name': 'llama-b12318', 'build': 'b12318', 'variant': 'vulkan-x64', 'la
          'zip': 'llama-b12318-bin-win-vulkan-x64.zip', 'size': 38_052_654, 'unpacked': 94_131_485,
          'sha256': 'bbf0403e8608f8638073842c71a6e8ddeed6bc8aa5d89e4d569994d57ddc8a10', 'licence': 'MIT (llama.cpp)',
          'urls': ('https://github.com/ggml-org/llama.cpp/releases/download/b12318/llama-b12318-bin-win-vulkan-x64.zip',)}
+if sys.platform == 'darwin':  # the macOS engine is a .tar.gz with Metal built in; one build per CPU
+    _MAC = {'arm64': (16_896_103, 42_403_782, 'c8de54b88616af7f76911608905ab4fd2e2343aefcdf997b4823f73ea7341f53'),
+            'x64': (12_639_522, 29_746_686, 'b318e1c1882a0c975a6bfa2212ae5ed01588e59d1d99b94b078abaebbe221b03')}
+    _cpu = 'arm64' if platform.machine() == 'arm64' else 'x64'
+    _size, _unpacked, _sha = _MAC[_cpu]
+    BUILD = {'name': 'llama-b12318', 'build': 'b12318', 'variant': 'macos-' + _cpu, 'label': 'llama.cpp b12318 (Metal)',
+             'zip': 'llama-b12318-bin-macos-' + _cpu + '.tar.gz', 'size': _size, 'unpacked': _unpacked, 'sha256': _sha,
+             'licence': 'MIT (llama.cpp)',
+             'urls': ('https://github.com/ggml-org/llama.cpp/releases/download/b12318/llama-b12318-bin-macos-' + _cpu + '.tar.gz',)}
+SERVER = 'llama-server' if sys.platform == 'darwin' else 'llama-server.exe'  # the engine's program
 ENGINE = 'engine'           # the key ``state`` and the UI use for the engine
 FIRST_RUN = (ENGINE, 'embed-text')  # what search by meaning needs; the first-run question offers these
 MARGIN = 200 * 2 ** 20      # free disk space a download leaves on the drive, beyond the file itself
@@ -345,7 +357,7 @@ def _engine_zip(home):
 def _kept(name):
     """Which files of the release zip Juno keeps: the server, its libraries and the licence files."""
     base = PurePosixPath(name).name.lower()
-    return base == 'llama-server.exe' or base.endswith('.dll') or base.startswith(('license', 'licence', 'copying'))
+    return base in ('llama-server.exe', SERVER) or base.endswith(('.dll', '.dylib')) or base.startswith(('license', 'licence', 'copying'))
 
 
 def unpack_engine(archive, final):
@@ -356,6 +368,8 @@ def unpack_engine(archive, final):
     shutil.rmtree(temp, ignore_errors=True)
     temp.mkdir(parents=True)
     root = temp.resolve()
+    if not zipfile.is_zipfile(archive):  # the macOS engine is a tarball
+        return _unpack_tar(archive, final, temp)
     try:
         with zipfile.ZipFile(archive) as bundle:
             members = [m for m in bundle.infolist() if not m.is_dir() and _kept(m.filename)]
@@ -381,12 +395,36 @@ def unpack_engine(archive, final):
     return final
 
 
+def _unpack_tar(archive, final, temp):
+    """The macOS engine: a tarball with one top folder, whose libraries link to each other through symlinks. It is
+    unpacked with tarfile's 'data' filter (no path or link may leave the folder), and the top folder becomes ``final``."""
+    try:
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(temp, filter='data')
+        tops = [p for p in temp.iterdir() if p.is_dir()]
+        top = tops[0] if len(tops) == 1 and not (temp / SERVER).exists() else temp
+        if not (top / SERVER).is_file():
+            raise DownloadError(f'The engine download has no {SERVER}')
+        for item in list(top.iterdir()):  # the release's other command-line programs are not needed
+            if item.is_file() and not item.is_symlink() and '.' not in item.name and item.name != SERVER \
+                    and not item.name.lower().startswith(('license', 'licence', 'copying')):
+                item.unlink()
+        if final.exists():
+            shutil.rmtree(final)
+        os.replace(top, final)
+    except (tarfile.TarError, OSError) as error:
+        raise DownloadError(f'The engine download is not a valid archive: {error}') from None
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+    return final
+
+
 def download_engine(home=None, progress=lambda done, total: None, cancel=None):
     """Download the pinned llama.cpp build and unpack llama-server.exe, its libraries and licence files into
     JUNO_HOME\\runtime\\llama-<build>; returns that folder."""
     home = Path(home or config.data_home())
     final = engine_dir(home)
-    if (final / 'llama-server.exe').is_file():
+    if (final / SERVER).is_file():
         return final
     archive = _engine_zip(home)
     if not archive.exists():

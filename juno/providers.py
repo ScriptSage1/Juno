@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -359,19 +360,28 @@ def _newest(paths):
     return str(max(found, key=lambda p: Path(p).stat().st_mtime)) if found else None
 
 
+def _mac_cli(name):
+    """Where macOS puts a command-line tool; an app started from Finder doesn't have the shell's PATH."""
+    if sys.platform != 'darwin':
+        return []
+    home = Path.home()
+    return [str(Path(folder) / name) for folder in ('/opt/homebrew/bin', '/usr/local/bin', home / '.local' / 'bin', home / '.claude' / 'local',
+                                                   home / '.npm-global' / 'bin', home / '.bun' / 'bin')]
+
+
 def find_claude():
     """Claude Code: on PATH, installed natively or by npm, or bundled with the Claude desktop app."""
     local = Path(os.environ.get('LOCALAPPDATA', ''))
     bundled = list((local / 'Claude-Data').glob('*/claude-code/*/*/claude.exe')) if (local / 'Claude-Data').is_dir() else []
     return _newest([shutil.which('claude'), str(Path.home() / '.local' / 'bin' / 'claude.exe'),
-                    str(Path(os.environ.get('APPDATA', '')) / 'npm' / 'claude.cmd')] + [str(p) for p in bundled])
+                    str(Path(os.environ.get('APPDATA', '')) / 'npm' / 'claude.cmd')] + _mac_cli('claude') + [str(p) for p in bundled])
 
 
 def find_codex():
     """Codex: on PATH, installed by npm, or bundled with the Codex desktop app."""
     local = Path(os.environ.get('LOCALAPPDATA', ''))
     bundled = list((local / 'OpenAI' / 'Codex' / 'bin').glob('*/codex.exe')) if (local / 'OpenAI' / 'Codex' / 'bin').is_dir() else []
-    return _newest([shutil.which('codex'), str(Path(os.environ.get('APPDATA', '')) / 'npm' / 'codex.cmd')] + [str(p) for p in bundled])
+    return _newest([shutil.which('codex'), str(Path(os.environ.get('APPDATA', '')) / 'npm' / 'codex.cmd')] + _mac_cli('codex') + [str(p) for p in bundled])
 
 
 _status_cache = {}
