@@ -51,11 +51,37 @@ The installers are too large for the repository itself, so they live there rathe
 | macOS 12+ (Apple Silicon and Intel) | `Juno-<version>-macos-universal.dmg` | Open it and drag Juno to Applications. |
 | macOS 12+ (Apple Silicon and Intel) | `Juno-<version>-macos-universal.zip` | Used by the one-line installer, `install.sh`. |
 
-On a Mac the quickest way is one Terminal command (see [Install on a Mac](#install-on-a-mac)):
+### Install on a Mac with one command
 
-```
+Open **Terminal** (⌘Space, type `Terminal`, press Return), paste **one** of these lines and press Return. Each one
+installs `Juno.app` in Applications, removes the macOS quarantine flag (so there is no "Juno can't be opened" warning)
+and opens Juno. Run the same line again later to update.
+
+**Download and install the latest release (nothing else needed):**
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/ScriptSage1/Juno/main/install.sh | bash
 ```
+
+**Clone the repository and install from it:**
+
+```bash
+git clone https://github.com/ScriptSage1/Juno.git && cd Juno && bash install.sh
+```
+
+**Install a `.dmg` you already downloaded** (change the file name to match yours):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ScriptSage1/Juno/main/install.sh | bash -s -- ~/Downloads/Juno-0.1.0-macos-universal.dmg
+```
+
+**Already dragged Juno to Applications and macOS says it "can't be opened"?** Remove the quarantine and open it:
+
+```bash
+xattr -cr /Applications/Juno.app && open /Applications/Juno.app
+```
+
+More detail is in [Install on a Mac](#install-on-a-mac).
 
 ### Where things are in this repository
 
@@ -103,15 +129,23 @@ Files downloaded with curl are not quarantined, so Gatekeeper stays quiet. The s
 `/Applications` (or `~/Applications`), closes a running Juno, replaces it, and opens it. `JUNO_VERSION=1.2.3` installs a
 specific release.
 
+**From a clone.** `git clone https://github.com/ScriptSage1/Juno.git && cd Juno && bash install.sh` does the same
+from a copy of the repository.
+
 **From a file you already have.** To install or update from a `.dmg` or `.zip` (a path or a URL), for example one
-shared by a teammate, run `bash install.sh ~/Downloads/Juno-1.2.3-macos-universal.dmg` from a checkout. It does the same
-steps and clears the quarantine flag.
+shared by a teammate, pass it to the script. It does the same steps and clears the quarantine flag:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ScriptSage1/Juno/main/install.sh | bash -s -- ~/Downloads/Juno-1.2.3-macos-universal.dmg
+```
+
+(From a clone: `bash install.sh ~/Downloads/Juno-1.2.3-macos-universal.dmg`.)
 
 **Or by hand.** Download `Juno-<version>-macos-universal.dmg` (or `.zip`) from [Releases](https://github.com/ScriptSage1/Juno/releases)
 and drag Juno to Applications. A browser download is quarantined, so the first launch says Juno "can't be opened":
 
 - right-click Juno.app → **Open** → **Open**, or
-- in Terminal: `xattr -cr /Applications/Juno.app`, then open it. (On macOS 15 and newer, if right-click → Open shows no
+- in Terminal, remove the quarantine and open it in one go: `xattr -cr /Applications/Juno.app && open /Applications/Juno.app`. (On macOS 15 and newer, if right-click → Open shows no
   Open button, use System Settings → Privacy & Security → **Open Anyway**.)
 
 Juno lives in the menu bar. **⌥Space** (Option and Space) opens it. It needs no permission, and macOS leaves it free. ⌘Space is Spotlight's; to use it
