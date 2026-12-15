@@ -94,7 +94,7 @@ QLabel#title {{ font-size: 13.5pt; font-weight: 600; }}
 QLabel#hero {{ font-size: 15pt; font-weight: 600; }}
 QLineEdit#search {{ background: transparent; border: none; font-family: {display}; font-size: 17pt;
                    font-weight: 300; selection-background-color: {rgba(p['accent'], .45)}; padding: 0; }}
-QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextBrowser {{ background: {f}; border: 1px solid {sep}; border-radius: 8px;
+QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextBrowser {{ background: {f}; border: 1px solid {clear}; border-radius: 9px;
      padding: 5px 9px; selection-background-color: {rgba(p['accent'], .45)}; }}
 QTextBrowser#plain {{ background: transparent; border: none; padding: 0; }}
 QTextBrowser#excerpt {{ background: {card}; border: none; border-radius: 12px; padding: 10px 14px; }}
@@ -111,6 +111,8 @@ QPushButton#primary:hover {{ background: {rgba(p['accent'].lighter(112))}; }}
 QPushButton#primary:disabled {{ background: {fs}; color: {rgba(p['tertiary'])}; }}
 QPushButton#link {{ background: transparent; border: none; color: {acc}; padding: 2px 4px; }}
 QPushButton#link:hover {{ text-decoration: underline; }}
+QPushButton#quiet {{ background: transparent; border: none; color: {s}; padding: 2px 4px; font-size: 9pt; }}
+QPushButton#quiet:hover {{ color: {t}; }}
 QPushButton#chip {{ background: {f}; border: 1px solid {clear}; border-radius: 13px; padding: 4px 11px 4px 8px; }}
 QPushButton#chip:hover {{ background: {fs}; border-color: {acc}; }}
 QPushButton#filter {{ background: {rgba(p['text'], 0.06)}; border: 1px solid {clear}; border-radius: 11px; padding: 2px 10px; font-size: 9pt; color: {s}; }}
@@ -121,7 +123,7 @@ QPushButton#ghost:hover {{ background: {fs}; }}
 QLabel#name {{ font-weight: 600; }}
 QLabel#badge {{ background: {fs}; border-radius: 7px; padding: 1px 7px; color: {s}; font-size: 8.5pt; font-weight: 600; }}
 QLabel#recommended {{ background: {rgba(p['accent'], .16)}; border-radius: 7px; padding: 1px 7px; color: {acc}; font-size: 8.5pt; font-weight: 600; }}
-QLabel#bubble {{ background: {rgba(p['accent'], .20)}; border-radius: 14px; padding: 8px 13px; font-size: 10.5pt; }}
+QLabel#bubble {{ background: {rgba(p['text'], 0.085 if p['name'] == 'dark' else 0.06)}; border-radius: 16px; padding: 9px 15px; font-size: 10.5pt; }}
 QPushButton#pill {{ background: {f}; border: 1px solid {clear}; border-radius: 14px; padding: 5px 13px; }}
 QPushButton#pill:hover {{ background: {fs}; }}
 QPushButton#source {{ background: {f}; border: 1px solid {clear}; border-radius: 9px; padding: 6px 10px; text-align: left; }}

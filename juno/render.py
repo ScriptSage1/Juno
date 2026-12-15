@@ -24,7 +24,7 @@ def _inline(text, colors, known):
         if known is not None and number not in known:
             return ''
         return (f"<a href='cite:{number}' style='text-decoration:none; color:{colors['accent']};'>"
-                f"<sup><span style='background-color:{colors['chip']};'>&nbsp;{number}&nbsp;</span></sup></a>")
+                f"<sup><span style='background-color:{colors['chip']}; font-size:7.5pt; font-weight:600;'>&nbsp;{number}&nbsp;</span></sup></a>")
     out = CITE.sub(chip, out)
     return re.sub(r'\s+(<a href=.cite:)', r'&nbsp;\1', out)  # a chip never starts a new line on its own
 

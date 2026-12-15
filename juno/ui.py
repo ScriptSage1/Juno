@@ -1356,7 +1356,7 @@ def _highlight(text, query, pal):
 
 
 def chip_colors(pal):
-    return {'accent': pal['accent'].name(), 'chip': rgba(pal['accent'], .16), 'fill': rgba(pal['fill_strong']),
+    return {'accent': pal['accent'].name(), 'chip': rgba(pal['accent'], .22), 'fill': rgba(pal['fill_strong']),
             'tag': rgba(pal['fill_strong']), 'secondary': rgba(pal['secondary'])}
 
 
@@ -1491,7 +1491,7 @@ class Turn(QWidget):
         self.win.toast('Answer copied', 'green')
 
     def _add_actions(self):
-        self.actions.addWidget(button('Copy', self.copy, 'link', 'Copy the answer and its sources'))
+        self.actions.addWidget(button('Copy', self.copy, 'quiet', 'Copy the answer and its sources'))
         self.actions.addStretch()
 
     def status_text(self, result, citations, model):
@@ -1778,8 +1778,17 @@ class ChatRow(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.setBrush(self.win.pal['fill_strong' if self.selected else 'hover'])
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(2, 1, -2, -1), 9, 9)
+        pal = self.win.pal
+        if self.selected:  # as a selected search result: a soft accent tint with a short accent edge
+            tint = QColor(pal['accent'])
+            tint.setAlphaF(SELECTION_TINT[pal['name']])
+            p.setBrush(tint)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(2, 1, -2, -1), 10, 10)
+            p.setBrush(pal['accent'])
+            p.drawRoundedRect(QRectF(3, 10, 3, max(0.0, self.height() - 20)), 1.5, 1.5)
+        else:
+            p.setBrush(pal['hover'])
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(2, 1, -2, -1), 10, 10)
 
 
 class HistoryPanel(QWidget):
