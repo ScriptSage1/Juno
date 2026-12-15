@@ -1,0 +1,491 @@
+// Juno's search panel: the quiet, opaque look of the Python app (juno/ui.py, juno/ui_kit.py), drawn by Slint.
+// Sizes follow ui.py: W, BAR, MAXH, M, R, FOOT = 780, 62, 600, 46, 26, 34.
+
+import { Palette } from "std-widgets.slint";
+
+export struct Row {
+    header: bool,
+    title: string,
+    subtitle: string,
+    right: string,
+    badge: string,
+    badge-color: color,
+    weak: bool,
+    // the result's place in the shown list (what keyboard selection moves through); -1 for a header
+    item: int,
+    top: length,
+    height: length,
+}
+
+export struct Hint {
+    key: string,
+    symbol: bool,
+    label: string,
+}
+
+export struct Preview {
+    shown: bool,
+    title: string,
+    meta: string,
+    text: string,
+    badge: string,
+    badge-color: color,
+}
+
+export global Theme {
+    in-out property <string> choice: "system"; // settings.json 'theme': system | dark | light
+    out property <bool> dark: choice == "dark" || (choice != "light" && Palette.color-scheme != ColorScheme.light);
+    out property <color> body-light: dark ? #281c2f : #fff8f3;
+    out property <color> body: dark ? #221828 : #fcf5f0;
+    out property <color> body-dark: dark ? #1e1524 : #f5eee9;
+    out property <color> text: dark ? #ffffffeb : #000000de;
+    out property <color> secondary: dark ? #ebebf5d7 : #3c3c43d7;
+    out property <color> tertiary: dark ? #ebebf54d : #3c3c434d;
+    out property <color> separator: dark ? #ffffff1a : #00000018;
+    out property <color> hover: dark ? #ffffff10 : #0000000a;
+    out property <color> fill: dark ? #ffffff1a : #00000016;
+    out property <color> fill-strong: dark ? #ffffff30 : #0000002a;
+    out property <color> card: dark ? #ffffff0c : #00000008;
+    out property <color> accent: dark ? #ff7a59 : #c04026;
+    out property <color> accent-text: dark ? #2b1638 : #ffffff;
+    out property <color> selection: dark ? #ff7a5933 : #c0402621;
+    out property <color> rim: dark ? #ffffff40 : #ffffffc8;
+    out property <color> edge: dark ? #00000060 : #00000028;
+    out property <color> shadow: dark ? #00000078 : #00000046;
+    out property <color> green: dark ? #30d158 : #34c759;
+}
+
+component SearchGlyph inherits Path {
+    // a magnifier: ring and handle, in a 24×24 box
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: "M10.5 3.5 a7 7 0 1 0 0.01 0 Z M15.6 15.6 L21 21";
+    fill: transparent;
+    stroke-width: 2.2px;
+}
+
+component Badge inherits Rectangle {
+    // a file's type: a small page in the type's colour with its extension
+    in property <string> label;
+    in property <color> tint;
+    in property <length> size: 28px;
+    width: size * 0.82;
+    height: size;
+    border-radius: size * 0.14;
+    background: tint;
+    Rectangle {
+        // the folded corner
+        x: parent.width - self.width;
+        y: 0;
+        width: parent.width * 0.32;
+        height: self.width;
+        border-radius: parent.border-radius * 0.6;
+        background: #ffffff55;
+    }
+    Text {
+        y: parent.height - self.height - parent.height * 0.12;
+        width: parent.width;
+        horizontal-alignment: center;
+        text: label;
+        color: #ffffff;
+        font-size: size * 0.26;
+        font-weight: 800;
+    }
+}
+
+component ResultRow inherits Rectangle {
+    in property <Row> data;
+    in property <bool> selected;
+    callback clicked();
+    callback activated();
+    height: data.height;
+    if data.header: Text {
+        x: 12px;
+        y: parent.height - self.height - 4px;
+        text: data.title;
+        color: Theme.tertiary;
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 0.7px;
+    }
+    if !data.header: Rectangle {
+        x: 0;
+        width: parent.width;
+        height: parent.height;
+        border-radius: 9px;
+        background: selected ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: 90ms; }
+        Rectangle {
+            // the selected row's accent bar
+            x: 0;
+            y: 9px;
+            width: 3px;
+            height: parent.height - 18px;
+            border-radius: 1.5px;
+            background: Theme.accent;
+            opacity: selected ? 1 : 0;
+            animate opacity { duration: 90ms; }
+        }
+        Badge {
+            x: 13px;
+            y: (parent.height - self.height) / 2;
+            label: data.badge;
+            tint: data.badge-color;
+            opacity: data.weak ? 0.55 : 1;
+        }
+        title := Text {
+            x: 50px;
+            y: 6px;
+            width: parent.width - 50px - right.width - 14px;
+            text: data.title;
+            color: data.weak ? Theme.secondary : Theme.text;
+            font-size: 13.5px;
+            overflow: elide;
+        }
+        right := Text {
+            x: parent.width - self.width - 10px;
+            y: 8px;
+            width: min(self.preferred-width, parent.width * 0.3);
+            text: data.right;
+            color: Theme.secondary;
+            font-size: 11.5px;
+            overflow: elide;
+        }
+        Text {
+            x: 50px;
+            y: 24px;
+            width: parent.width - 60px;
+            text: data.subtitle;
+            color: Theme.secondary;
+            font-size: 12px;
+            overflow: elide;
+        }
+        touch := TouchArea {
+            clicked => { root.clicked(); }
+            double-clicked => { root.activated(); }
+        }
+    }
+}
+
+component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    callback clicked();
+    height: 30px;
+    width: label-text.preferred-width + 30px;
+    border-radius: 8px;
+    background: primary ? (touch.pressed ? Theme.accent.darker(0.15) : Theme.accent)
+                        : (touch.pressed ? Theme.fill-strong : touch.has-hover ? Theme.fill-strong : Theme.fill);
+    label-text := Text {
+        text: label;
+        color: primary ? Theme.accent-text : Theme.text;
+        font-size: 13px;
+        font-weight: primary ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component Panel inherits Window {
+    // the panel's size inside the window (the rest is the margin its shadow falls in)
+    out property <length> panel-width: 780px;
+    out property <length> bar-height: 62px;
+    out property <length> full-height: 600px;
+    out property <length> margin: 46px;
+
+    in property <bool> expanded;          // results or a message are showing: the panel is full height
+    in property <bool> tall;              // the window is full height (it grows first and shrinks last)
+    in property <bool> pinned;            // stays open when it loses focus (snapshots, timings)
+    in property <bool> appear;            // fades and drops in when true, out when false
+    in property <[Row]> rows;
+    in property <length> rows-height;
+    in property <int> selected: -1;
+    in property <Preview> preview;
+    in property <string> status;          // footer left: "596 files"
+    in property <[Hint]> hints: [{ key: "↵", symbol: true, label: "Open" }, { key: "Esc", label: "Close" }];
+    in property <string> message;         // an empty state's title ("No results for “…”"); empty: the list shows
+    in property <string> message-action;  // its button ("Show 3 weaker matches"); empty: none
+    in-out property <string> query <=> input.text;
+
+    callback edited(string);
+    callback move(int);                   // −1 up, +1 down, ±8 page
+    callback select(int);
+    callback open(int);
+    callback reveal(int);
+    callback message-clicked();
+    callback escape();
+
+    title: "Juno";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: "Segoe UI Variable Text";
+    width: panel-width + 2 * margin;
+    height: (tall ? full-height : bar-height) + 2 * margin;
+
+    property <length> panel-height: expanded ? full-height : bar-height;
+    animate panel-height { duration: 240ms; easing: cubic-bezier(0.2, 0.9, 0.25, 1.0); }
+    property <float> shown: appear ? 1 : 0;
+    animate shown { duration: appear ? 170ms : 120ms; easing: ease-out; }
+
+    public function focus-search() {
+        input.focus();
+        input.select-all();
+    }
+
+    // Scrolls the list so the selected row (top to bottom, in list coordinates) is in view.
+    public function show-row(top: length, bottom: length) {
+        if top + list.content-y < 0 {
+            list.content-y = -top + (top < 40px ? top : 6px);
+        } else if bottom + list.content-y > list.height {
+            list.content-y = list.height - bottom - 6px;
+        }
+    }
+
+    public function scroll-top() {
+        list.content-y = 0;
+    }
+
+    panel := Rectangle {
+        x: margin;
+        y: margin - (1 - shown) * 14px;
+        width: panel-width;
+        height: panel-height;
+        opacity: shown;
+        border-radius: 26px;
+        drop-shadow-blur: 34px;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-color: Theme.shadow;
+        background: @linear-gradient(135deg, Theme.body-light 0%, Theme.body 55%, Theme.body-dark 100%);
+        border-width: 1px;
+        border-color: Theme.edge;
+        clip: true;
+
+        // ---- the search bar
+        SearchGlyph {
+            x: 24px;
+            y: (bar-height - self.height) / 2;
+            width: 20px;
+            height: 20px;
+            stroke: Theme.secondary;
+        }
+        keys := FocusScope {
+            x: 58px;
+            y: 0;
+            width: parent.width - 58px - 24px;
+            height: bar-height;
+            capture-key-pressed(event) => {
+                if event.text == Key.UpArrow { root.move(-1); return accept; }
+                if event.text == Key.DownArrow { root.move(1); return accept; }
+                if event.text == Key.PageUp { root.move(-8); return accept; }
+                if event.text == Key.PageDown { root.move(8); return accept; }
+                if event.text == Key.Return {
+                    if event.modifiers.control { root.reveal(root.selected); } else { root.open(root.selected); }
+                    return accept;
+                }
+                if event.text == Key.Escape { root.escape(); return accept; }
+                reject
+            }
+            input := TextInput {
+                x: 0;
+                width: parent.width;
+                y: (bar-height - self.preferred-height) / 2;
+                height: self.preferred-height;
+                font-family: "Segoe UI Variable Display";
+                font-size: 22.5px;
+                color: Theme.text;
+                selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.text;
+                single-line: true;
+                edited => { root.edited(self.text); }
+            }
+            Text {
+                x: 0;
+                y: input.y;
+                text: "Search your files";
+                font-family: "Segoe UI Variable Display";
+                font-size: 22.5px;
+                color: Theme.tertiary;
+                visible: input.text == "";
+            }
+        }
+        Rectangle {
+            // the line under the bar, which fades in as the panel grows
+            x: 16px;
+            y: bar-height;
+            width: parent.width - 32px;
+            height: 1px;
+            background: Theme.separator;
+            opacity: clamp((panel-height - bar-height) / 60px, 0, 1);
+        }
+
+        // ---- results
+        body := Rectangle {
+            y: bar-height + 1px;
+            height: full-height - bar-height - 1px - 34px;
+            visible: panel-height > bar-height + 4px;
+
+            list := Flickable {
+                x: 8px;
+                y: 8px;
+                width: 352px;
+                height: parent.height - 8px;
+                content-height: rows-height + 8px;
+                visible: message == "";
+                for row in rows: ResultRow {
+                    y: row.top;
+                    width: list.width;
+                    data: row;
+                    selected: row.item == selected && row.item >= 0;
+                    clicked => { root.select(row.item); }
+                    activated => { root.open(row.item); }
+                }
+            }
+            Rectangle {
+                // a thin scroll bar, only when the list is longer than its space
+                x: list.x + list.width + 6px;
+                width: 4px;
+                border-radius: 2px;
+                background: Theme.fill-strong;
+                visible: message == "" && list.content-height > list.height;
+                height: max(24px, list.height * list.height / max(1px, list.content-height));
+                y: list.y + (list.height - self.height) * (-list.content-y / max(1px, list.content-height - list.height));
+            }
+
+            // ---- the preview
+            pane := Rectangle {
+                x: 380px;
+                y: 18px;
+                width: parent.width - self.x - 20px;
+                height: parent.height - 18px - 8px;
+                visible: message == "" && preview.shown;
+                Badge {
+                    x: 8px;
+                    y: 2px;
+                    size: 46px;
+                    label: preview.badge;
+                    tint: preview.badge-color;
+                }
+                Text {
+                    x: 62px;
+                    y: 2px;
+                    width: parent.width - 62px;
+                    text: preview.title;
+                    color: Theme.text;
+                    font-family: "Segoe UI Variable Display";
+                    font-size: 20px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    x: 62px;
+                    y: 31px;
+                    width: parent.width - 62px;
+                    text: preview.meta;
+                    color: Theme.secondary;
+                    font-size: 11.5px;
+                    overflow: elide;
+                }
+                card := Rectangle {
+                    y: 64px;
+                    height: parent.height - 64px - 30px - 12px;
+                    border-radius: 12px;
+                    background: Theme.card;
+                    clip: true;
+                    excerpt := Flickable {
+                        x: 16px;
+                        y: 12px;
+                        width: parent.width - 32px;
+                        height: parent.height - 24px;
+                        content-height: body-text.preferred-height + 8px;
+                        body-text := Text {
+                            width: excerpt.width;
+                            text: preview.text;
+                            color: Theme.text;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            vertical-alignment: top;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    y: parent.height - 30px;
+                    height: 30px;
+                    alignment: start;
+                    spacing: 8px;
+                    PillButton { label: "Open"; primary: true; clicked => { root.open(root.selected); } }
+                    PillButton { label: "Show in folder"; clicked => { root.reveal(root.selected); } }
+                }
+            }
+
+            // ---- an empty state
+            if message != "": VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                padding-bottom: 30px;
+                HorizontalLayout {
+                    alignment: center;
+                    SearchGlyph { width: 34px; height: 34px; stroke: Theme.tertiary; stroke-width: 3px; }
+                }
+                Text {
+                    text: message;
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                if message-action != "": HorizontalLayout {
+                    alignment: center;
+                    PillButton { label: message-action; primary: true; clicked => { root.message-clicked(); } }
+                }
+            }
+        }
+
+        // ---- the footer
+        footer := Rectangle {
+            y: full-height - 34px;
+            height: 34px;
+            visible: panel-height > bar-height + 4px;
+            Rectangle {
+                x: 20px;
+                y: (parent.height - self.height) / 2;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.green;
+                visible: status != "";
+            }
+            Text {
+                x: 34px;
+                y: (parent.height - self.height) / 2;
+                text: status;
+                color: Theme.secondary;
+                font-size: 11.5px;
+            }
+            HorizontalLayout {
+                // key names and what they do; the arrow glyphs are in Segoe UI Symbol, not the text font
+                x: parent.width - self.width - 18px;
+                width: self.preferred-width;
+                height: parent.height;
+                spacing: 14px;
+                for hint in hints: HorizontalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: hint.key;
+                        font-family: hint.symbol ? "Segoe UI Symbol" : "Segoe UI Variable Text";
+                        color: Theme.secondary;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: hint.label;
+                        color: Theme.secondary;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

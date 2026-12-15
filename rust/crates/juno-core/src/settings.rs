@@ -25,12 +25,17 @@ fn home() -> PathBuf {
 pub struct Settings {
     pub home: PathBuf,
     pub tracked_folders: Vec<PathBuf>,
+    /// 'system' (Automatic) | 'dark' | 'light'
+    pub theme: String,
+    /// The shortcut that opens the panel, as Settings shows it ('Ctrl+Alt+L').
+    pub hotkey: String,
 }
 
 impl Settings {
     /// Reads settings.json in ``home``; a missing or unreadable file gives the defaults (as Python does).
     pub fn load(home: &Path) -> Settings {
         let raw: Value = std::fs::read_to_string(home.join("settings.json"))
+            .map(|t| t.trim_start_matches('\u{feff}').to_string())
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(Value::Null);
@@ -39,7 +44,13 @@ impl Settings {
             .and_then(Value::as_array)
             .map(|items| items.iter().filter_map(Value::as_str).map(PathBuf::from).collect())
             .unwrap_or_default();
-        Settings { home: home.to_path_buf(), tracked_folders }
+        let text = |key: &str, default: &str| raw.get(key).and_then(Value::as_str).unwrap_or(default).to_string();
+        Settings {
+            home: home.to_path_buf(),
+            tracked_folders,
+            theme: text("theme", "system"),
+            hotkey: text("hotkey", if cfg!(target_os = "macos") { "Alt+Space" } else { "Ctrl+Alt+L" }),
+        }
     }
 
     pub fn db_path(&self) -> PathBuf {

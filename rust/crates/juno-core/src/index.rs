@@ -121,6 +121,11 @@ impl Index {
         Ok(Index { con, roots })
     }
 
+    /// Files whose text is searchable (the footer's count; status()['files'] in Python).
+    pub fn file_count(&self) -> i64 {
+        self.con.query_row("SELECT count(*) FROM files WHERE status='ok'", [], |r| r.get(0)).unwrap_or(0)
+    }
+
     /// (root, display folder) of an indexed file, or None when no tracked folder holds it.
     fn place(&self, path: &str) -> Option<String> {
         let lowered = normcase(path);
@@ -327,6 +332,67 @@ impl Index {
             results.push(make(id, info, row, folder, true));
         }
         Ok(results)
+    }
+}
+
+/// The indexed text of one file from its matching passage on: what the preview shows (read_excerpt in Python).
+#[derive(Debug, Clone, Serialize)]
+pub struct Excerpt {
+    pub location: String,
+    pub text: String,
+    pub truncated: bool,
+}
+
+impl Index {
+    pub fn excerpt(&self, path: &str, segment_id: Option<i64>, max_chars: usize) -> Result<Excerpt, String> {
+        let max_chars = max_chars.clamp(200, 8000);
+        if self.place(path).is_none() {
+            return Err("This file is no longer in a tracked folder".into());
+        }
+        let status: Option<(String, Option<String>)> = self
+            .con
+            .query_row("SELECT status, error FROM files WHERE path=?1", [path], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok();
+        match status {
+            None => return Err("This file is not indexed yet.".into()),
+            Some((s, _)) if s == "pending" => return Err("This file is still being indexed — its text is not read yet.".into()),
+            Some((s, error)) if s != "ok" => return Err(error.unwrap_or_else(|| "This file has no searchable text".into())),
+            _ => {}
+        }
+        let mut statement = self
+            .con
+            .prepare_cached("SELECT id, kind, text, location FROM segments WHERE path=?1 ORDER BY ord")
+            .map_err(|e| e.to_string())?;
+        let passages: Vec<(i64, String, String, Map<String, Value>)> = statement
+            .query_map([path], |r| {
+                let loc: Option<String> = r.get(3)?;
+                let loc = loc.and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v.as_object().cloned());
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default(), loc.unwrap_or_default()))
+            })
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .filter(|(_, kind, _, _)| kind != "file" && kind != "picture") // just the name / no text
+            .collect();
+        let start = segment_id.and_then(|id| passages.iter().position(|p| p.0 == id)).unwrap_or(0);
+        let (mut parts, mut used, mut first, mut last) = (vec![], 0usize, None::<String>, String::new());
+        for (_, kind, text, loc) in &passages[start..] {
+            if used >= max_chars {
+                break;
+            }
+            let piece: String = text.chars().take(max_chars - used).collect();
+            used += piece.chars().count();
+            let label = location_label(kind, loc);
+            let ocr = loc.get("ocr").and_then(Value::as_bool).unwrap_or(false);
+            parts.push(if kind == "video" || kind == "slide" || ocr { format!("[{label}]\n{piece}") } else { piece });
+            first.get_or_insert_with(|| label.clone());
+            last = label;
+        }
+        let first = first.unwrap_or_default();
+        Ok(Excerpt {
+            location: if first == last { first } else { format!("{first} to {last}") },
+            truncated: used >= max_chars || start + parts.len() < passages.len(),
+            text: parts.join("\n\n"),
+        })
     }
 }
 

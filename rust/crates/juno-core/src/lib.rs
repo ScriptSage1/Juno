@@ -6,5 +6,5 @@ pub mod location;
 pub mod settings;
 pub mod text;
 
-pub use index::{Index, SearchOptions, SearchResult};
+pub use index::{Excerpt, Index, SearchOptions, SearchResult};
 pub use settings::{data_home, Settings};
