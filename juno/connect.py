@@ -163,7 +163,7 @@ class Tool:
             return {'state': 'not_added', 'detail': 'Not connected'}
         if _same(entry, server_spec()):
             return {'state': 'connected', 'detail': 'Connected'}
-        return {'state': 'outdated', 'detail': 'Added, but for another Juno or an older setup: update it'}
+        return {'state': 'outdated', 'detail': 'Needs an update'}
 
     def add(self):
         raise NotImplementedError

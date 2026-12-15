@@ -839,6 +839,7 @@ class EmptyState(QWidget):
                            else icon_pixmap(art, 40, self.win.pal['tertiary']))
         self.title.setText(title)
         self.text.setText(text)
+        self.text.setVisible(bool(text))
         while self.buttons.count():
             item = self.buttons.takeAt(0)
             if item.widget():
@@ -1108,7 +1109,7 @@ class SearchView(QWidget):
             return
         if not results and weak:
             count = len(weak)
-            self.empty.show_state(f'No strong matches for “{query}”', f'{count} weaker match{"es" * (count != 1)} found, which may not be what you meant.',
+            self.empty.show_state(f'No strong matches for “{query}”', '',
                                   [(f'Show {count} weaker match{"es" * (count != 1)}', self.show_weak), ('Ask Juno  ⇥', lambda: self.win.set_mode(ASK))], 'search')
             self.stack.setCurrentIndex(0)
             self.win.update_height()
@@ -1120,7 +1121,7 @@ class SearchView(QWidget):
             self.win.update_height()
             return
         if not results:
-            self.empty.show_state(f'No results for “{query}”', 'Nothing in your indexed files matches. Ask Juno to reason over your documents instead.',
+            self.empty.show_state(f'No results for “{query}”', '',
                                   [('Ask Juno  ⇥', lambda: self.win.set_mode(ASK))], 'search')
             self.stack.setCurrentIndex(0)
             self.win.update_height()
@@ -1209,7 +1210,7 @@ class SearchView(QWidget):
         self.set_title(item['filename'])
         size = item.get('size') or 0
         nice = f'{size / 1024:.0f} KB' if size >= 1024 else f'{size} bytes'
-        self.p_meta.setText(' · '.join(part for part in (item['file_type'].upper(), nice, item['location'], f"modified {item['modified']}") if part))
+        self.p_meta.setText(' · '.join(part for part in (item['file_type'].upper(), nice, item['location'], (item['modified'] or '')[:10]) if part))
         if Path(item['path']).suffix.lower() in IMAGE_SUFFIXES and absolute.is_file():
             self.image.hide()
             self.image_source = None
@@ -1524,14 +1525,14 @@ class Turn(QWidget):
             return model
         if citations:
             count = len(citations)
-            text = (f"From {files} file{'s' * (files != 1)}" if count == files else
-                    f"From {count} source{'s' * (count != 1)} in {files} file{'s' * (files != 1)}")
+            text = f"{files} file{'s' * (files != 1)}"
             if result.get('beyond'):
                 text += ' · plus general knowledge'
         elif result.get('beyond'):
             text = 'Not in your files · general knowledge'
         else:
             text = 'Not found in your files'
+        model = model.split(' via ')[0].removesuffix(' on this PC')  # saved chats carry the long form
         return f'{text} · {model}'
 
     def finish(self, result):
@@ -1650,15 +1651,17 @@ class SourceRow(QFrame):
         box.setSpacing(6)
         self.passages = {}
         for item in items:
-            caption = label(f"{item.get('marker', '')} · {item.get('label') or item.get('location', '')}", 'caption')
-            box.addWidget(caption)
+            caption = None
+            if len(items) > 1:  # one place: the row's chip already names it
+                caption = label(f"{item.get('marker', '')} · {item.get('label') or item.get('location', '')}", 'caption')
+                box.addWidget(caption)
             text = QLabel(passage_html(item.get('text') or item.get('snippet_full') or item.get('snippet') or '', item.get('highlight'), pal))
             text.setTextFormat(Qt.RichText)
             text.setWordWrap(True)
             text.setTextInteractionFlags(Qt.TextSelectableByMouse)
             text.setObjectName('secondary')
             box.addWidget(text)
-            self.passages[item.get('marker')] = caption
+            self.passages[item.get('marker')] = caption or text  # what a citation chip scrolls to
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(button('Open', self.open_file, 'link'))
@@ -2102,11 +2105,10 @@ class AskView(QWidget):
         folders = self.win.settings.folders
         if not chosen:
             local = next((e for e in self.models if e['kind'] == 'local'), None)
-            self.intro_title.setText('Choose a model to chat with your files')
-            lead = ('Use a model on this PC, or Claude or ChatGPT with your subscription or an API key. '
-                    'Juno answers from the folders you track.')
+            self.intro_title.setText('Choose a model to start')
+            lead = 'One on this PC, or your Claude or ChatGPT account.'
             missing = self.models_known and local is not None and not local['models']
-            self.intro_text.setText(f'{lead} (The model for this PC, gemma3:4b, is not downloaded yet.)' if missing else lead)
+            self.intro_text.setText(f'{lead} The one for this PC is not downloaded yet.' if missing else lead)
             self.intro_button.setText('Choose a model')
             self.intro_button.show()
             self.suggestions.hide()
@@ -2830,8 +2832,6 @@ class TrackedFolders(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(12)
-        self.note = label('Juno reads the files in these folders on this PC and keeps up as they change.', 'caption', wrap=True)
-        outer.addWidget(self.note)
         card = QFrame()
         card.setObjectName('group')
         self.card = QVBoxLayout(card)
@@ -2868,10 +2868,10 @@ class TrackedFolders(QWidget):
         keep = Group(win)
         pal = lambda: self.win.pal
         self.auto_index = Toggle(pal)
-        keep.row('Keep the index up to date automatically', self.auto_index, 'Juno watches these folders while it runs')
+        keep.row('Keep the index up to date automatically', self.auto_index, None, 'Juno watches these folders while it runs')
         self.index_on_battery = Toggle(pal)
-        keep.row('Also index on battery', self.index_on_battery, 'Off: on battery, automatic runs read names and text only')
-        keep.row('Rescan all', button('Rescan now', lambda: self.win.start_index(), None, 'Check every tracked folder for changes'))
+        keep.row('Also index on battery', self.index_on_battery, 'Off: only names and text on battery')
+        keep.row('Rescan all folders', button('Rescan', lambda: self.win.start_index(), None, 'Check every tracked folder for changes'))
         keep.row('Rebuild index', button('Rebuild', lambda: self.win.start_index(force=True), None, 'Read every file again from scratch'))
         outer.addWidget(keep)
 
@@ -2967,7 +2967,7 @@ class TrackedFolders(QWidget):
             layers = layers_text(self.win.layers, unfinished_only=True)
             self.summary.setText(f"<span style='color:{self.win.pal['accent'].name()}'>●</span>&nbsp; {text}" + (f' · {layers}' if layers else ''))
         else:
-            text = f'{count} · {total:,} searchable file{"s" * (total != 1)}' if folders else ''
+            text = f'{count} · {total:,} files' if len(folders) > 1 else ''  # one folder: its row has the count
             if folders and self.win.paused == 'battery':
                 text += ' · paused on battery'
             elif folders and layers_incomplete(self.win.layers):
@@ -3115,10 +3115,10 @@ class SettingsView(QWidget):
         self.theme.setMinimumWidth(150)
         g.row('Theme', self.theme, 'Automatic follows Windows' if os.name == 'nt' else 'Automatic follows macOS')
         self.reduce_motion = Toggle(pal)
-        g.row('Reduce motion', self.reduce_motion, 'Also follows the Windows animation setting')
+        g.row('Reduce motion', self.reduce_motion, None, 'Also follows the Windows animation setting')
         self.start_login = Toggle(pal)
         self.start_login.toggled.connect(self.change_start_login)
-        g.row('Start Juno when you sign in', self.start_login, 'Starts hidden in the tray, so the shortcut works at once')
+        g.row('Start Juno when you sign in', self.start_login, 'Starts hidden in the tray')
         self.hotkey_edit = QKeySequenceEdit()
         self.hotkey_edit.setMaximumSequenceLength(1)
         self.hotkey_edit.setFixedWidth(150)
@@ -3129,8 +3129,9 @@ class SettingsView(QWidget):
         hotkey_row.addWidget(button('Reset', lambda: self.change_hotkey(DEFAULT_HOTKEY), None, f'Back to {hotkey_display(DEFAULT_HOTKEY)}'))
         self.hotkey_label = g.row('Shortcut', hotkey_row, '', 'Shows and hides Juno from anywhere').caption
         g.row('Run setup again', button('Start', lambda: self.win.run_setup(), None, 'Choose folders, search by meaning and the shortcut'),
-              'Folders, search by meaning and the shortcut, step by step')
-        about = page.add(label(f'{APP_NAME} {__version__} · settings in {paths.shorten(self.win.settings.path, 60)}', 'caption', selectable=True))
+              None, 'Folders, search by meaning and the shortcut, step by step')
+        about = page.add(label(f'{APP_NAME} {__version__}', 'caption', selectable=True))
+        about.setToolTip(f'Settings in {self.win.settings.path}')
         about.setToolTip(str(self.win.settings.path))
 
         # ---------------------------------------------------------- Folders
@@ -3140,7 +3141,6 @@ class SettingsView(QWidget):
 
         # ----------------------------------------------------------- Search
         page = self.page('Search')
-        page.add(label('Search by name and by the text inside your files always works, on this PC.', 'caption', wrap=True))
         g = page.add(Group(win))
         self.embed_enabled = Toggle(pal)
         self.meaning_button = button('Download…', self.meaning_action)
@@ -3155,8 +3155,8 @@ class SettingsView(QWidget):
         self.picture_search = Toggle(pal)
         self.picture_row = g.row('Find pictures by what they show', self.picture_search, '')
         self.code_search = Toggle(pal)
-        g.row('Search code', self.code_search, 'For AI tools such as Claude Code and Codex: code in your folders, found by what it '
-              'does, by name and by what calls it')
+        g.row('Search code', self.code_search, 'Lets AI tools find code by what it does',
+              'For AI tools such as Claude Code and Codex: code in your folders, found by what it does, by name and by what calls it')
         self.embed_enabled.toggled.connect(lambda _: self.show_pictures())
 
         # ------------------------------------------------------- Ask Juno
@@ -3184,9 +3184,9 @@ class SettingsView(QWidget):
         g.rows.addLayout(other)
         g = page.add(Group(win))
         self.beyond = Toggle(pal)
-        g.row('Allow answers beyond your files', self.beyond, 'General knowledge is marked as such and never cited')
+        g.row('Allow answers beyond your files', self.beyond, 'Marked as general knowledge, never cited')
         self.save_chats = Toggle(pal)
-        g.row('Save chat history', self.save_chats, 'Off: new chats are not saved; saved ones stay', shortcut_text('Reopen saved chats from the history panel (Ctrl+H)'))
+        g.row('Save chat history', self.save_chats, 'Off: new chats aren’t saved', shortcut_text('Reopen saved chats from the history panel (Ctrl+H)'))
         place = QHBoxLayout()
         place.addWidget(button('Open folder', self.open_chats_folder))
         place.addWidget(button('Change…', self.change_chats_folder, None, 'The chats folder is never added to search'))
@@ -3196,9 +3196,7 @@ class SettingsView(QWidget):
 
         # --------------------------------------------------------- AI tools
         page = self.page('AI tools')
-        page.add(label('Claude Code, Codex and similar tools can search your tracked folders through Juno: read-only, on this PC. '
-                       'Each tool asks once before it may.', 'caption', wrap=True))
-        page.add(label('Your AI tools', 'section'))
+        page.add(label('Let AI tools like Claude Code search your files. Read-only; each tool asks first.', 'caption', wrap=True))
         self.mcp_tools = page.add(Group(win))  # one row per AI tool found on this PC, filled by show_other_tools
         self.mcp_tool_rows = {}
         self.mcp_busy = set()
@@ -3858,7 +3856,7 @@ class SettingsView(QWidget):
     def show_location(self):
         provider = providers.for_settings(self.win.settings)
         if not provider.describe()['configured']:
-            self.location.setText('Choose an answer model to use Ask Juno')
+            self.location.setText('None chosen yet')
         elif provider.cloud:
             self.location.setText(f'Answers come {provider.via}: your questions and the text found for them go there')
         else:
@@ -4192,8 +4190,8 @@ SETUP_STEPS = ('What should Juno search?', 'Search by meaning and pictures', 'Op
 FILES_PER_MINUTE = 1250  # a rough indexing rate for the chooser's "About N minutes" (labelled "about")
 ESTIMATE_ABOVE = 2000    # the time estimate shows only above this many files
 LARGE_FOLDER = 20000     # above this, the chooser suggests starting with new files
-ONLY_NEW_NOTE = 'Files already there stay findable by name. Anything you add or change from now on is fully searchable.'
-LARGE_HINT = 'Large folder: you can start with new files and include the rest later.'
+ONLY_NEW_NOTE = 'Files already there are found by name only.'
+LARGE_HINT = 'Large folder: starting with new files is quicker.'
 
 
 def count_files(folder, cancel=None):
@@ -4447,10 +4445,6 @@ class PictureExample(QWidget):
         p.drawText(query.adjusted(36, 0, -8, 0), Qt.AlignVCenter | Qt.AlignLeft, self.QUERY)
         small = QFont(self.font())
         small.setPointSizeF(font.pointSizeF() * 0.82)
-        p.setFont(small)
-        p.setPen(pal['secondary'])
-        p.drawText(QRectF(0, query.bottom() + 6, 214, 36), Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap,
-                   'Describe the photo in your own words')
         # The arrow.
         p.setPen(QPen(pal['tertiary'], 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         ax, ay = query.right() + 14, query.center().y()
@@ -4489,7 +4483,7 @@ class PictureExample(QWidget):
         p.setFont(small)
         p.setPen(pal['secondary'])
         p.drawText(QRectF(left, 10 + card_h + 26, 3 * card_w + 2 * gap, 20), Qt.AlignLeft,
-                   'Found by what is in the picture, even though its name says nothing about it')
+                   'Found by what is in it, not by its name')
 
 
 class SetupView(QWidget):
@@ -4545,7 +4539,7 @@ class SetupView(QWidget):
         return page, layout
 
     def _folders_page(self):
-        page, layout = self._page('Choose the folders to start with. You can add or remove folders later in Settings.')
+        page, layout = self._page('You can change these later in Settings.')
         card, self.folder_rows = _card()
         layout.addWidget(card)
         self.add_button = button('Add another folder…', self.add_folder, 'link', 'Choose any folder on this PC')
@@ -4578,7 +4572,7 @@ class SetupView(QWidget):
         self.download = Toggle(lambda: self.win.pal)
         self.download.setChecked(True)
         self.download_row = _switch_row('Download the search model (once)',
-                                        'Search by name and text already works. You can add this later in Settings.', self.download)
+                                        'Optional: name and text search work without it.', self.download)
         rows.addWidget(self.download_row)
         self.download_card = card
         layout.addWidget(card)
@@ -4591,7 +4585,7 @@ class SetupView(QWidget):
         self.pictures = Toggle(lambda: self.win.pal)
         self.pictures.setChecked(True)
         self.pictures_row = _switch_row('Download the picture search model (once)',
-                                        'Find a photo by describing it. Recommended: without it, pictures are found by name only.',
+                                        'Without it, pictures are found by name only.',
                                         self.pictures)
         badge = label('Recommended', 'recommended')
         self.pictures_row.title_line = QHBoxLayout()
@@ -4899,7 +4893,7 @@ class SetupView(QWidget):
         self.keycaps.setVisible(bool(active))
         self.change_button.setVisible(bool(active))
         self.recorder.setVisible(not active)
-        self.try_note.setText('Try it now' if active else 'Open Juno from its icon near the clock, or choose a shortcut:')
+        self.try_note.setText('Try it now' if active else 'Choose a shortcut, or use the icon near the clock:')
 
     def hotkey_pressed(self):
         """The global shortcut while step 3 shows: tick the keycaps instead of hiding the panel."""
@@ -5455,10 +5449,10 @@ class JunoWindow(QWidget):
             self.search.setFocus()
 
     def update_hints(self):
-        hints = {SEARCH: '↑↓ Select   ↵ Open   Ctrl+↵ Show in folder   ⇥ Ask Juno   Esc Close',
-                 ASK: '↵ Ask   Ctrl+N New chat   Ctrl+H History   Esc Close',
-                 SETTINGS: '↑↓ Pages   ⇥ Into the page   Changes save automatically   Esc Back',
-                 SETUP: '↵ Continue   Esc Close (setup resumes next time)'}
+        hints = {SEARCH: '↵ Open   ⇥ Ask Juno   Esc Close',
+                 ASK: 'Ctrl+N New chat   Esc Close',
+                 SETTINGS: 'Esc Back',
+                 SETUP: 'Esc Finish later'}
         if not self.toasting:
             self.hints.setText(shortcut_text(hints[self.mode]))
 
@@ -5712,10 +5706,7 @@ class JunoWindow(QWidget):
             return dot('red') + 'Tracked folders missing'
         if not st['files']:
             return dot('orange') + 'Nothing indexed yet'
-        meaning = ' · search by meaning on' if st['vectors'] else ' · keyword search'
-        live = ' · watching for changes' if self.watcher.active else ''
-        folders = f"{st['folders']} folder{'s' * (st['folders'] != 1)}"
-        return dot('green') + f"{st['files']:,} files in {folders}{meaning}{live}"
+        return dot('green') + f"{st['files']:,} files"
 
     def toast(self, text, color='green', action=None, seconds=4):
         self.toasting = True
