@@ -685,13 +685,20 @@ class ResultList(QWidget):
         width = self.width()
         clip = event.rect()
         if self.rows and self.current >= 0:
+            # The selection: a soft accent tint with a short accent edge on its left (the quiet look), the text keeping
+            # its own colours, rather than a solid accent block the text must switch colour on.
             top, bottom = min(self.top.value, self.bottom.value), max(self.top.value, self.bottom.value)
             p.setPen(Qt.NoPen)
+            tint = QColor(pal['accent'])
+            tint.setAlphaF(SELECTION_TINT[pal['name']])
+            p.setBrush(tint)
+            p.drawRoundedRect(QRectF(6, top + 1, width - 12, bottom - top - 2), 10, 10)
             p.setBrush(pal['accent'])
-            p.drawRoundedRect(QRectF(6, top + 1, width - 12, bottom - top - 2), 9, 9)
+            p.drawRoundedRect(QRectF(7, top + 10, 3, max(0.0, bottom - top - 20)), 1.5, 1.5)
         title_font = text_font(10, QFont.Medium)
         sub_font = text_font(9)
-        head_font = text_font(9, QFont.DemiBold)
+        head_font = text_font(8, QFont.DemiBold)
+        head_font.setLetterSpacing(QFont.AbsoluteSpacing, 0.7)
         row_number = -1
         for index, (kind, value) in enumerate(self.items):
             y, h = self.layout_y[index]
@@ -704,8 +711,8 @@ class ResultList(QWidget):
             offset = (1 - t) * 8
             if kind == 'header':
                 p.setFont(head_font)
-                p.setPen(pal['secondary'])
-                p.drawText(QRectF(16, y + offset + 8, width - 32, h - 8), Qt.AlignLeft | Qt.AlignVCenter, value)
+                p.setPen(_mix(pal['secondary'], pal['tertiary'], 0.35))
+                p.drawText(QRectF(18, y + offset + 8, width - 36, h - 8), Qt.AlignLeft | Qt.AlignVCenter, value.upper())
                 continue
             row_number += 1
             top, bottom = min(self.top.value, self.bottom.value), max(self.top.value, self.bottom.value)
@@ -714,12 +721,10 @@ class ResultList(QWidget):
                 p.setPen(Qt.NoPen)
                 p.setBrush(pal['hover'])
                 p.drawRoundedRect(QRectF(6, y + 1 + offset, width - 12, h - 2), 9, 9)
-            text = _mix(pal['text'], pal['accent_text'], cover)
+            text = QColor(pal['text'])
             if value.get('muted'):
                 text = _mix(text, pal['secondary'], 0.6 * (1 - cover))  # weaker matches read quieter
-            on_accent = QColor(pal['accent_text'])
-            on_accent.setAlpha(200)
-            secondary = _mix(pal['secondary'], on_accent, cover)
+            secondary = _mix(pal['secondary'], pal['text'], 0.25 * cover)  # the selected row's second line reads a little stronger
             pixmap = value.get('pixmap')
             if pixmap is not None and not pixmap.isNull():
                 target = snapped(QRectF(16, y + offset + (h - 30) / 2, 30, 30), self)
@@ -749,6 +754,9 @@ class ResultList(QWidget):
             if right:
                 p.drawText(QRectF(width - right_w - 14, y + offset + 5, right_w, 20), Qt.AlignRight | Qt.AlignVCenter, right)
         p.setOpacity(1)
+
+
+SELECTION_TINT = {'dark': 0.20, 'light': 0.13}  # the selected row's accent tint (its text keeps the theme's colours)
 
 
 def _fit_folder(folder, metrics, room):
@@ -3348,7 +3356,7 @@ class SettingsView(QWidget):
         self.save_chats.setChecked(bool(s.get('save_chat_history', True)))
         self.theme.setCurrentIndex({'system': 0, 'dark': 1, 'light': 2}.get(s.get('theme'), 0))
         self.reduce_motion.setChecked(bool(s.get('reduce_motion')))
-        self.see_through.setChecked(bool(s.get('see_through', True)))
+        self.see_through.setChecked(bool(s.get('see_through', False)))
         self.auto_index.setChecked(bool(s.get('auto_index', True)))
         self.index_on_battery.setChecked(bool(s.get('index_on_battery', False)))
         self.show_keep_loaded(ai.keep_alive_minutes(s))
@@ -3978,7 +3986,7 @@ class SettingsView(QWidget):
                   s.get('code_search', True))
         before_model = (s.get('provider'), s.get('model'))
         before_search = s.get('search_on_gpu')
-        before_glass = bool(s.get('see_through', True))
+        before_glass = bool(s.get('see_through', False))
         s.update(compatible_base_url=self.compatible_url.text().strip())
         if self.effort.isEnabled() and self.effort.currentData() is not None:
             s['effort'] = self.effort.currentData()
@@ -5335,7 +5343,7 @@ class JunoWindow(QWidget):
         """Choose live glass or the plain material for this showing (section 3 of the design) and, for live glass, open
         the engine on ``screen``: it captures what is behind the resting rectangle and waits up to 80 ms for the first
         picture. ``visible``: reopen while shown (the rectangle is the window's own)."""
-        reason = glass.plain_reason(QGuiApplication.platformName(), bool(self.settings.get('see_through', True)))
+        reason = glass.plain_reason(QGuiApplication.platformName(), bool(self.settings.get('see_through', False)))
         self.open_mac_glass()
         if reason is None and self.glass is None:
             reason = 'platform'
@@ -5363,7 +5371,7 @@ class JunoWindow(QWidget):
         """macOS: the system blur under the panel when See-through panel is on (made on first use)."""
         if sys.platform != 'darwin' or QGuiApplication.platformName() != 'cocoa':
             return
-        want = bool(self.settings.get('see_through', True))
+        want = bool(self.settings.get('see_through', False))
         if want and self.mac_glass is None:
             self.mac_glass = mac_glass.create(int(self.winId()), R)
             if self.mac_glass is not None:

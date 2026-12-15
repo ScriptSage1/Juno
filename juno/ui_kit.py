@@ -81,6 +81,8 @@ def rgba(color, alpha=None):
 def stylesheet(p):
     t, s, f, fs, sep, acc = rgba(p['text']), rgba(p['secondary']), rgba(p['fill']), rgba(p['fill_strong']), rgba(p['separator']), rgba(p['accent'])
     on = rgba(p['accent_text'])
+    card = rgba(p['text'], 0.045 if p['name'] == 'dark' else 0.035)  # the quiet look's soft cards (preview text)
+    clear = 'transparent'
     text, display = (', '.join(f"'{name}'" for name in families) for families in (text_families(), display_families()))
     return pt(f"""
 * {{ font-family: {text}; font-size: 10pt; color: {t}; }}
@@ -94,11 +96,12 @@ QLineEdit#search {{ background: transparent; border: none; font-family: {display
                    font-weight: 300; selection-background-color: {rgba(p['accent'], .45)}; padding: 0; }}
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextBrowser {{ background: {f}; border: 1px solid {sep}; border-radius: 8px;
      padding: 5px 9px; selection-background-color: {rgba(p['accent'], .45)}; }}
-QTextBrowser#excerpt, QTextBrowser#plain {{ background: transparent; border: none; padding: 0; }}
+QTextBrowser#plain {{ background: transparent; border: none; padding: 0; }}
+QTextBrowser#excerpt {{ background: {card}; border: none; border-radius: 12px; padding: 10px 14px; }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus {{ border: 1px solid {acc}; }}
 QComboBox::drop-down {{ border: none; width: 20px; }}
 QComboBox QAbstractItemView {{ background: {rgba(p['tint'], 1)}; border: 1px solid {sep}; selection-background-color: {acc}; outline: none; }}
-QPushButton {{ background: {f}; border: 1px solid {sep}; border-radius: 13px; padding: 5px 14px; }}
+QPushButton {{ background: {f}; border: 1px solid {clear}; border-radius: 10px; padding: 6px 15px; }}
 QPushButton:hover {{ background: {fs}; }}
 QPushButton:pressed {{ background: {sep}; }}
 QPushButton:focus {{ border: 1px solid {acc}; }}
@@ -108,23 +111,23 @@ QPushButton#primary:hover {{ background: {rgba(p['accent'].lighter(112))}; }}
 QPushButton#primary:disabled {{ background: {fs}; color: {rgba(p['tertiary'])}; }}
 QPushButton#link {{ background: transparent; border: none; color: {acc}; padding: 2px 4px; }}
 QPushButton#link:hover {{ text-decoration: underline; }}
-QPushButton#chip {{ background: {f}; border: 1px solid {sep}; border-radius: 13px; padding: 4px 11px 4px 8px; }}
+QPushButton#chip {{ background: {f}; border: 1px solid {clear}; border-radius: 13px; padding: 4px 11px 4px 8px; }}
 QPushButton#chip:hover {{ background: {fs}; border-color: {acc}; }}
-QPushButton#filter {{ background: transparent; border: 1px solid {sep}; border-radius: 11px; padding: 2px 10px; font-size: 9pt; color: {s}; }}
+QPushButton#filter {{ background: {rgba(p['text'], 0.06)}; border: 1px solid {clear}; border-radius: 11px; padding: 2px 10px; font-size: 9pt; color: {s}; }}
 QPushButton#filter:hover {{ background: {fs}; }}
-QPushButton#filter:checked {{ background: {rgba(p['accent'], .16)}; border-color: {acc}; color: {acc}; }}
+QPushButton#filter:checked {{ background: {rgba(p['accent'], .20)}; border-color: {clear}; color: {acc}; }}
 QPushButton#ghost {{ background: transparent; border: none; border-radius: 13px; padding: 0; }}
 QPushButton#ghost:hover {{ background: {fs}; }}
 QLabel#name {{ font-weight: 600; }}
 QLabel#badge {{ background: {fs}; border-radius: 7px; padding: 1px 7px; color: {s}; font-size: 8.5pt; font-weight: 600; }}
 QLabel#recommended {{ background: {rgba(p['accent'], .16)}; border-radius: 7px; padding: 1px 7px; color: {acc}; font-size: 8.5pt; font-weight: 600; }}
 QLabel#bubble {{ background: {rgba(p['accent'], .20)}; border-radius: 14px; padding: 8px 13px; font-size: 10.5pt; }}
-QPushButton#pill {{ background: {f}; border: 1px solid {sep}; border-radius: 14px; padding: 5px 13px; }}
+QPushButton#pill {{ background: {f}; border: 1px solid {clear}; border-radius: 14px; padding: 5px 13px; }}
 QPushButton#pill:hover {{ background: {fs}; }}
-QPushButton#source {{ background: {f}; border: 1px solid {sep}; border-radius: 9px; padding: 6px 10px; text-align: left; }}
+QPushButton#source {{ background: {f}; border: 1px solid {clear}; border-radius: 9px; padding: 6px 10px; text-align: left; }}
 QPushButton#source:hover {{ background: {fs}; }}
 QPushButton#source[used="false"] {{ color: {s}; }}
-QFrame#sourcerow {{ background: {f}; border: 1px solid {sep}; border-radius: 9px; }}
+QFrame#sourcerow {{ background: {card}; border: 1px solid {clear}; border-radius: 10px; }}
 QFrame#sourcerow:hover {{ background: {fs}; }}
 QCheckBox::indicator {{ width: 15px; height: 15px; border-radius: 4px; border: 1px solid {rgba(p['tertiary'])}; background: {f}; }}
 QCheckBox::indicator:checked {{ background: {acc}; border-color: {acc}; image: url({check_mark(p['accent_text'])}); }}
@@ -777,8 +780,13 @@ def paint_glass(p, rect, radius, palette, body=None, alpha=1.0, edge_layer=None,
     # the raster engine build a mask on every frame.
     p.save()
     p.setPen(Qt.NoPen)
-    if body is None:
-        p.setBrush(palette['body'])
+    if body is None:  # the opaque material: a soft diagonal shade gives it the depth of glass without a capture
+        base = QColor(palette['body'])
+        shade = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        shade.setColorAt(0.0, base.lighter(118) if palette['name'] == 'dark' else base.lighter(102))
+        shade.setColorAt(0.55, base)
+        shade.setColorAt(1.0, base.darker(112) if palette['name'] == 'dark' else base.darker(103))
+        p.setBrush(QBrush(shade))
     else:
         p.setOpacity(alpha)
         p.setBrush(QBrush(body))
