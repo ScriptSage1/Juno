@@ -22,6 +22,10 @@ mupdf-sys = "0.8"
 ureq = { version = "3", default-features = false, features = ["json", "native-tls-no-default"] }
 getrandom = "0.3"
 sha2 = "0.10"
+# Python code is chunked by its syntax tree (code_index.rs), as juno/code_search.py does with ast
+ruff_python_parser = { git = "https://github.com/astral-sh/ruff", tag = "0.17.7" }
+ruff_python_ast = { git = "https://github.com/astral-sh/ruff", tag = "0.17.7" }
+ruff_text_size = { git = "https://github.com/astral-sh/ruff", tag = "0.17.7" }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

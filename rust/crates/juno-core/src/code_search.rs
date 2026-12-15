@@ -1,7 +1,8 @@
 //! Code search, the reading side (juno/code_search.py CodeIndex.search): find code in the tracked folders by what it
 //! does, by name, and by who calls it, for the MCP server's search_code tool.
 //!
-//! The index (code.sqlite in the data folder) is still built by the Python app; this opens it without writing.
+//! The index (code.sqlite in the data folder) is built by the indexer (crate::code_index); this opens it without
+//! writing.
 //! Ranking is reciprocal-rank fusion of the keyword list (FTS5, BM25 with symbol and file names weighted 3) and the
 //! meaning list (EmbeddingGemma vectors), plus a boost when the query names a symbol outright. Each function or class
 //! lists its callers and callees from a call graph built from the stored chunks (precision first: an unknown call
@@ -17,7 +18,7 @@ use rusqlite::{params_from_iter, Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
 
-const SCHEMA: &str = "code-v1";
+pub(crate) const SCHEMA: &str = "code-v1";
 const RRF_K: f64 = 60.0; // tried 5-60 on the benchmark: differences within one question
 const CANDIDATES: usize = 60;
 const EXACT_BOOST: f64 = 1.0; // beats any fused score (at most 2 / 61)
@@ -111,7 +112,7 @@ fn is_test(path: &str) -> bool {
 }
 
 /// str.splitlines: every line break Python knows.
-fn split_lines(text: &str) -> Vec<&str> {
+pub(crate) fn split_lines(text: &str) -> Vec<&str> {
     let mut lines = vec![];
     let mut start = 0;
     let mut chars = text.char_indices().peekable();

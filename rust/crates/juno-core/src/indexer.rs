@@ -7,8 +7,11 @@
 //!
 //! * Layer 3, meaning: passages without a vector are embedded (with an embedder), as Python's _embed_missing does.
 //!
-//! OCR, picture vectors, PDF tables and the code layer are still the Python app's (milestone 6): an index written
-//! here is one the Python app carries on from, and Python's next update finds nothing to re-read or re-embed.
+//! * The code layer, for AI tools (search_code): code files of the scanned folders are chunked into code.sqlite and
+//!   embedded (crate::code_index); with code search off, code.sqlite is deleted.
+//!
+//! OCR, picture vectors and PDF tables are still the Python app's (milestone 6): an index written here is one the
+//! Python app carries on from, and Python's next update finds nothing to re-read or re-embed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,6 +25,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::extract::{self, chunk_header, name_only, python_float, python_json, suffix, ExtractError, Passage};
+use crate::code_index::{self, CodeFile, CodeIndexWriter};
 use crate::embed::{Embedder, SIGNATURE};
 use crate::settings::Settings;
 
@@ -76,6 +80,8 @@ pub struct Summary {
     pub seconds_to_core: Option<f64>,
     pub seconds: f64,
     pub threads: usize,
+    pub code_files: usize,
+    pub code_embedded: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -159,6 +165,15 @@ fn discover(root: &Path) -> Vec<(String, Stat)> {
         }
     }
     found
+}
+
+/// The code files under ``root`` as discovery finds them (the code layer's input; the CLI's code-index command).
+pub fn code_files(root: &Path) -> Vec<CodeFile> {
+    discover(root)
+        .into_iter()
+        .filter(|(p, _)| code_index::is_code(p))
+        .map(|(path, st)| CodeFile { path, size: st.size as u64, mtime_ns: st.mtime_ns })
+        .collect()
 }
 
 /// File-name words for the FTS name column: 'Q3_budget-final.xlsx' → 'Q3 budget final xlsx'.
@@ -521,6 +536,7 @@ pub fn update(settings: &Settings, embedder: Option<&Embedder>, cancel: &AtomicB
     let reread_documents = meta.get("search_signature").map(|s| s.split('|').next().unwrap_or("")) != Some(ENRICH_VERSION);
 
     // Layer 1: names. Every new file is findable by its name, in one transaction per folder.
+    let mut code_files: Vec<(String, Vec<CodeFile>)> = vec![]; // per folder, for the code layer
     let mut todo: Vec<(String, String, Stat)> = vec![];
     for (root, key) in &roots.roots {
         if cancel.load(Ordering::Relaxed) {
@@ -532,6 +548,7 @@ pub fn update(settings: &Settings, embedder: Option<&Embedder>, cancel: &AtomicB
         }
         progress(Progress { phase: "scanning", done: 0, total: 0 });
         let found = discover(root);
+        let found_code: Vec<&(String, Stat)> = found.iter().filter(|(p, _)| code_index::is_code(p)).collect();
         let known: HashMap<String, (i64, i64, String)> = con
             .prepare("SELECT path, mtime_ns, size, status FROM files WHERE root=?1")
             .and_then(|mut s| {
@@ -594,6 +611,10 @@ pub fn update(settings: &Settings, embedder: Option<&Embedder>, cancel: &AtomicB
         summary.unchanged += found.len() - new.len() + skipped.len() - rereads;
         summary.removed += removed.len();
         todo.extend(waiting);
+        if settings.code_search {
+            let files = found_code.into_iter().filter(|(p, _)| !skipped.contains(p));
+            code_files.push((key.clone(), files.map(|(p, st)| CodeFile { path: p.clone(), size: st.size as u64, mtime_ns: st.mtime_ns }).collect()));
+        }
         progress(Progress { phase: "names", done: found.len(), total: found.len() });
     }
     if !cancel.load(Ordering::Relaxed) {
@@ -680,6 +701,17 @@ pub fn update(settings: &Settings, embedder: Option<&Embedder>, cancel: &AtomicB
         summary.seconds_to_core = Some(round2(started.elapsed().as_secs_f64()));
     }
 
+    // The code layer, for AI tools (search_code). Its own database; off: the database is deleted.
+    if !settings.code_search {
+        code_index::remove(&settings.code_db_path());
+    } else if !cancel.load(Ordering::Relaxed) {
+        let keys: Vec<String> = roots.roots.iter().map(|(_, k)| k.clone()).collect();
+        if let Err(error) = update_code(settings, &code_files, &keys, embedder, cancel, progress, &mut summary) {
+            // the code layer is extra: file search must not suffer for it
+            summary.warnings.push(format!("Code search could not be updated: {error}"));
+        }
+    }
+
     let tx = con.transaction().map_err(|e| e.to_string())?;
     set_meta(&tx, "last_indexed", &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
     if !cancel.load(Ordering::Relaxed) {
@@ -690,6 +722,38 @@ pub fn update(settings: &Settings, embedder: Option<&Embedder>, cancel: &AtomicB
     summary.seconds = round2(started.elapsed().as_secs_f64());
     progress(Progress { phase: "done", done: 1, total: 1 });
     Ok(summary)
+}
+
+/// The code layer: chunks and keyword rows for changed code files of the scanned folders, files of untracked
+/// folders dropped, then vectors for new chunks (Index._update_code).
+fn update_code(
+    settings: &Settings,
+    files: &[(String, Vec<CodeFile>)],
+    tracked: &[String],
+    embedder: Option<&Embedder>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+    summary: &mut Summary,
+) -> Result<(), String> {
+    let mut index = CodeIndexWriter::open(&settings.code_db_path())?;
+    index.keep_roots(tracked)?;
+    let total = files.iter().map(|(_, f)| f.len()).sum();
+    progress(Progress { phase: "reading code", done: 0, total });
+    let stopping = || cancel.load(Ordering::Relaxed);
+    for (root, found) in files {
+        if stopping() {
+            return Ok(());
+        }
+        index.update_root(root, found, &stopping)?;
+    }
+    summary.code_files = index.files();
+    progress(Progress { phase: "reading code", done: total, total });
+    if let Some(embedder) = embedder.filter(|_| !stopping()) {
+        let result = index.embed_missing(embedder, cancel, &mut |done, count| progress(Progress { phase: "learning code", done, total: count }));
+        embedder.runtime.release("index", Duration::from_secs(crate::runtime::LINGER_SECONDS));
+        summary.code_embedded = result?;
+    }
+    Ok(())
 }
 
 /// Embeds passages that have no vector yet, in batches; re-embeds everything after a model change (_embed_missing).

@@ -3,6 +3,7 @@
 //!   juno-rs search "query" [--limit N] [--per-file N] [--weak] [--keyword] [--home DIR]   results as JSON
 //!   juno-rs batch QUERIES.txt [--weak] [--keyword] [--home DIR]                         one JSON line per query
 //!   juno-rs index [--quiet] [--keyword] [--home DIR]                                     bring the index up to date
+//!   juno-rs code-index FOLDER... [--keyword] [--home DIR]                             build code.sqlite (search_code)
 //!   juno-rs bench QUERIES.txt [--repeat N] [--hybrid] [--home DIR]                        search time per query
 //!   juno-rs --mcp [--home DIR]                                                         the MCP server on stdin/stdout
 //!   juno-rs ask "question" [--provider KIND] [--model M] [--scope FILE] [--json] [--home DIR]  an answer from the files
@@ -123,6 +124,32 @@ fn run() -> Result<(), String> {
                 }
             })?;
             println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+            Ok(())
+        }
+        "code-index" => {
+            // code.sqlite in the data folder from these folders' code files, then their vectors (unless --keyword);
+            // prints {files, removed, embedded, seconds}
+            let started = Instant::now();
+            let embedder = embedder(&settings, take_flag(&mut args, "--keyword"));
+            let _stop = Stop(&embedder);
+            if args.is_empty() {
+                return Err("code-index needs one or more folders".into());
+            }
+            let mut index = juno_core::code_index::CodeIndexWriter::open(&settings.code_db_path())?;
+            let (mut files, mut removed) = (0, 0);
+            for root in &args {
+                let found = juno_core::indexer::code_files(std::path::Path::new(root));
+                let (read, gone) = index.update_root(root, &found, &|| false)?;
+                files += read;
+                removed += gone;
+            }
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let embedded = match &embedder {
+                Some(embedder) => index.embed_missing(embedder, &cancel, &mut |done, total| eprintln!("learning code {done}/{total}"))?,
+                None => 0,
+            };
+            let seconds = started.elapsed().as_secs_f64();
+            println!("{}", serde_json::json!({"files": files, "removed": removed, "embedded": embedded, "seconds": seconds}));
             Ok(())
         }
         "bench" => {

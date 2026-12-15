@@ -93,12 +93,24 @@ Each milestone ends with a parity check against the Python app on the benchmark 
      search_files (with the kind, date and one-file filters, now in `Index::search` too), read_passage (from a
      passage, a page or a line), search_code, consent per AI tool (mcp_clients.json, a message box) and the call log
      (mcp_calls.jsonl), both shared with the Python app. `juno-core::code_search` is the reading side of
-     `juno/code_search.py` (fusion, exact names, call graph); code.sqlite is still built by the Python app.
+     `juno/code_search.py` (fusion, exact names, call graph).
      Parity: `rust/parity/mcp_parity.py` sends 605 messages (handshake, malformed messages, every bad argument,
      searches with filters, reads, code searches, a refused client) to both servers: every reply and all 594 call
      log entries identical.
-   - Still to do: the code indexer (Python chunks with `ast`: needs a Python parser crate), folder watcher, start at
-     sign-in, OCR and picture layers and picture vectors, the reranker, model downloads, first-run setup, Settings.
+   - Code indexer: done. `juno-core::code_index` builds code.sqlite as `juno/code_search.py` does (update_root,
+     keep_roots, embed_missing) and runs as the indexer's code layer after the meaning layer (`juno-rs index`; code
+     search off deletes the file); `juno-rs code-index FOLDER...` builds it alone. Python is chunked by its syntax tree
+     with ruff's parser (`ruff_python_parser`, git tag 0.17.7, Python 3.14 syntax) in place of `ast`: def and class
+     lines, decorators, end lines, and each function's calls in the order `ast.NodeVisitor` meets them (CPython's
+     field order: a nested def's decorators after its body, dict keys before values, defaults after parameters);
+     identifiers NFKC-normalised; null bytes and unknown leading `__future__` features fall back to windows, as
+     `ast.parse` refuses them. Parity: `rust/parity/code_parity.py` builds code.sqlite with both from this repo's
+     juno and Rust crates, Python's standard library, a copy of the installed packages' Python files and 46
+     hand-made edge cases (3.12-3.14 syntax, \r and \x1c line breaks, cp1252, code that does not parse; 25 files
+     in all fall back to windows):
+     6,429 files and 174,603 chunks identical (text, lines, symbols, calls with lines, keyword rows), also after a
+     change, a removal and a new file; 75 vectors at cosine 1.0. Rust builds it in 24.9 s, Python in 78.2 s.
+   - Still to do: folder watcher, start at sign-in, OCR and picture layers and picture vectors, the reranker, model downloads, first-run setup, Settings.
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 
 ## Building
