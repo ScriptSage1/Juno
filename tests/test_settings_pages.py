@@ -202,7 +202,6 @@ class RoundTripTests(SettingsBase):
         other_model = [name for name in rerank.MODELS if name != rerank.DEFAULT][0]
         cases = [  # key, value loaded first, change made in the control, value saved
             ('theme', 'system', lambda: v.theme.setCurrentIndex(2), 'light'),
-            ('see_through', True, lambda: v.see_through.setChecked(False), False),
             ('reduce_motion', False, lambda: v.reduce_motion.setChecked(True), True),
             ('auto_index', True, lambda: v.auto_index.setChecked(False), False),
             ('index_on_battery', False, lambda: v.index_on_battery.setChecked(True), True),

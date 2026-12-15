@@ -460,13 +460,12 @@ class MigrationTests(unittest.TestCase):
         settings = self.load({'provider': 'claude_code', 'model': 'sonnet', 'ollama_context': 4096, 'answer_context': 8192})
         self.assertEqual((settings['provider'], settings['model'], settings['answer_context']), ('claude_code', 'sonnet', 8192))
 
-    def test_the_opaque_look_replaces_the_glass_once(self):
-        self.assertFalse(self.load(None)['see_through'])  # a new install: opaque
-        settings = self.load({'see_through': True})  # on only as the old default: moved to opaque, once
-        self.assertEqual((settings['see_through'], settings['look']), (False, config.LOOK))
-        settings['see_through'] = True  # turned back on in Settings afterwards: kept from now on
+    def test_the_retired_see_through_setting_is_dropped(self):
+        settings = self.load({'see_through': True, 'look': 'quiet-opaque-1'})
+        self.assertNotIn('see_through', settings)
         settings.save()
-        self.assertTrue(config.load(settings.home)['see_through'])
+        stored = json.loads((settings.home / 'settings.json').read_text(encoding='utf-8'))
+        self.assertFalse({'see_through', 'look'} & set(stored))
 
 
 class ModelTests(unittest.TestCase):

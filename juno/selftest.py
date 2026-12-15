@@ -179,7 +179,7 @@ def _sqlite():
 
 def _app_modules():
     import importlib
-    names = ('ui', 'ui_kit', 'mcp_server', 'rag', 'providers', 'chats', 'glass', 'hotkey', 'watcher', 'picker', 'rerank',
+    names = ('ui', 'ui_kit', 'mcp_server', 'rag', 'providers', 'chats', 'hotkey', 'watcher', 'picker', 'rerank',
              'runtime', 'models', 'ai', 'keys', 'opener', 'proof', 'power', 'render', 'startup')
     for name in names:
         importlib.import_module(f'juno.{name}')

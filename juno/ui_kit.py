@@ -1,4 +1,4 @@
-"""Spotlight-style building blocks: springs, glass, theme, icons, hotkey."""
+"""Spotlight-style building blocks: springs, panel material, theme, icons, hotkey."""
 import ctypes
 import math
 import os
@@ -14,11 +14,10 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QAbstractButton
 
 # --------------------------------------------------------------------- theme
-# Spotlight's look (macOS label/separator values) in Juno's colours from the logo: plum glass and a coral accent in the
-# dark theme, warm cream glass and a deeper coral in the light one (white text on it keeps 5:1, as does the coral as text
-# on the light body; the dark theme's coral carries plum text, 6:1). ``body`` is the glass body's tint colour (the plain
-# material is this colour, opaque); ``tint`` and ``rim_top`` serve the style sheet and the popover.
-# Secondary text at alpha 215 keeps 5:1 over the live glass; light fills are black (white fills vanish on light glass).
+# Spotlight's look (macOS label/separator values) in Juno's colours from the logo: a plum panel and a coral accent in the
+# dark theme, warm cream and a deeper coral in the light one (white text on it keeps 5:1, as does the coral as text on
+# the light body; the dark theme's coral carries plum text, 6:1). ``body`` is the panel's colour; ``tint`` and
+# ``rim_top`` serve the style sheet and the popover. Light fills are black (white fills vanish on a light panel).
 PALETTES = {
     'dark': dict(tint=QColor(38, 26, 44, 178), body=QColor(34, 24, 40), text=QColor(255, 255, 255, 235),
                  secondary=QColor(235, 235, 245, 215), tertiary=QColor(235, 235, 245, 77), separator=QColor(255, 255, 255, 26),
@@ -33,7 +32,7 @@ PALETTES = {
                   rim_top=QColor(255, 255, 255, 200), shadow=QColor(0, 0, 0, 70),
                   green=QColor(52, 199, 89), orange=QColor(255, 149, 0), red=QColor(255, 59, 48), name='light'),
 }
-# The glass panel's bevel rim: alpha of the hairline everywhere (base), at its top-left and bottom-right peaks, the peaks'
+# The panel's bevel rim: alpha of the hairline everywhere (base), at its top-left and bottom-right peaks, the peaks'
 # angular width (degrees), the hairline's pen, the dark inner line, and the highlight inside the top-left.
 RIM = dict(base=0.07, tl=0.95, br=0.45, width=38, pen=1.25, dark_line=0.24, highlight=0.10)
 # Thinking glow and the Ask sparkle: coral, peach, berry, plum and gold, from the logo.
@@ -168,8 +167,8 @@ class Motion:
             except Exception:
                 pass
         elif MAC:
-            from . import mac_glass
-            system = mac_glass.reduce_motion()
+            from . import macos
+            system = macos.reduce_motion()
         cls.reduced = bool(settings.get('reduce_motion')) or system
 
 
@@ -700,10 +699,10 @@ def app_icon():
     return icon
 
 
-# --------------------------------------------------------------------- glass
+# --------------------------------------------------------------------- panel
 SHADOW_DROP = 10  # the popover's shadow sits this much lower than it
 SHADOW_SPREAD = 26  # and reaches this far beyond it
-# The glass panel's shadow: softer and further out, at half the palette's strength, and cut out under the panel, whose
+# The panel's shadow: softer and further out, at half the palette's strength, and cut out under the panel, whose
 # body is see-through (the shadow must not darken what shows through it).
 PANEL_SHADOW = dict(spread=34, drop=12, strength=0.5, exponent=2.4, step=1, cut=True)
 _shadow_cache = {}
@@ -748,7 +747,7 @@ def _shadow_sprite(width, radius, color, spread, dpr, drop, strength, exponent, 
 
 
 def paint_shadow(p, rect, radius, color, spread=SHADOW_SPREAD, drop=SHADOW_DROP, strength=1.0, exponent=2, step=2, cut=False):
-    """A soft drop shadow under the rounded rectangle ``rect``. The defaults are the popover's; the glass panel passes
+    """A soft drop shadow under the rounded rectangle ``rect``. The defaults are the popover's; the panel passes
     PANEL_SHADOW."""
     pixmap, band, pad, height, top_cut = _shadow_sprite(rect.width(), radius, color, spread, p.device().devicePixelRatioF(),
                                                         drop, strength, exponent, step, cut)
@@ -768,32 +767,24 @@ def paint_shadow(p, rect, radius, color, spread=SHADOW_SPREAD, drop=SHADOW_DROP,
                  QRectF(0, bottom_cut * dpr, pixmap.width(), below * dpr))
 
 
-def paint_glass(p, rect, radius, palette, body=None, alpha=1.0, edge_layer=None, edge=1.0):
-    """The glass panel's material in ``rect``.
-
-    ``body``: the engine's opaque picture of the whole window (juno.glass), painted through the rounded rectangle at
-    ``alpha`` (the live desktop shows through the rest); None paints the plain material, opaque in the palette's body
-    colour. Then the highlight inside the top-left, and the rim: ``edge_layer`` (the resting shape's bevel rim, a picture
-    of the whole device from (0, 0)) at opacity ``edge``, and a simple hairline at 1 - ``edge`` (while the height
-    animates). Everything here is anchored to the top-left, so pixels above a moving bottom edge never change."""
+def paint_panel(p, rect, radius, palette, edge_layer=None, edge=1.0):
+    """The panel's material in ``rect``: the palette's body colour with a soft diagonal shade, the highlight inside the
+    top-left, and the rim: ``edge_layer`` (the resting shape's bevel rim, a picture of the whole device from (0, 0)) at
+    opacity ``edge``, and a simple hairline at 1 - ``edge`` (while the height animates). Everything here is anchored to
+    the top-left, so pixels above a moving bottom edge never change."""
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
-    # Fills of the rounded shape (the picture as a texture brush) instead of a clip path: an anti-aliased clip makes
-    # the raster engine build a mask on every frame.
+    # Fills of the rounded shape instead of a clip path: an anti-aliased clip makes the raster engine build a mask on
+    # every frame.
     p.save()
     p.setPen(Qt.NoPen)
-    if body is None:  # the opaque material: a soft diagonal shade gives it the depth of glass without a capture
-        base = QColor(palette['body'])
-        shade = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        shade.setColorAt(0.0, base.lighter(118) if palette['name'] == 'dark' else base.lighter(102))
-        shade.setColorAt(0.55, base)
-        shade.setColorAt(1.0, base.darker(112) if palette['name'] == 'dark' else base.darker(103))
-        p.setBrush(QBrush(shade))
-    else:
-        p.setOpacity(alpha)
-        p.setBrush(QBrush(body))
+    base = QColor(palette['body'])
+    shade = QLinearGradient(rect.topLeft(), rect.bottomRight())
+    shade.setColorAt(0.0, base.lighter(118) if palette['name'] == 'dark' else base.lighter(102))
+    shade.setColorAt(0.55, base)
+    shade.setColorAt(1.0, base.darker(112) if palette['name'] == 'dark' else base.darker(103))
+    p.setBrush(QBrush(shade))
     p.drawPath(path)
-    p.setOpacity(1.0)
     centre = QPointF(rect.left() + 70, rect.top() + 46)
     glow = QRadialGradient(centre, 240)
     glow.setColorAt(0, QColor(255, 255, 255, int(255 * RIM['highlight'])))
@@ -888,15 +879,78 @@ class Toggle(QAbstractButton):
         p.drawRoundedRect(QRectF(x, 2, 20 + stretch, 20), 10, 10)
 
 
+EDGE_BAND = 12  # how far inside the panel's edge its rim (inner glow and lines) reaches, in logical pixels
+
+
+def device_size(width, height, scale):
+    return int(round(width * scale)), int(round(height * scale))
+
+
+# ------------------------------------------------------------------ edge layers (rim, inner glow; cached per shape)
+_layers = {}
+
+
+def _wrap(a):
+    return (a + 180) % 360 - 180
+
+
+def conical(center, color, base, peaks, width):
+    """A conical gradient of ``color`` whose alpha is ``base`` plus gaussian peaks (angle, amplitude) ``width`` wide."""
+    g = QConicalGradient(center, 0)
+    for k in range(0, 361, 6):
+        a = base + sum(amp * math.exp(-(_wrap(k - ang) / width) ** 2) for ang, amp in peaks)
+        c = QColor(color)
+        c.setAlphaF(max(0.0, min(1.0, a)))
+        g.setColorAt(min(1.0, k / 360.0), c)
+    return g
+
+
+def edge_layer(size, scale, shape, theme, margin, width, radius):
+    """The bevel rim of a resting panel ``shape`` logical pixels tall: bright hairline, inner glow strongest top-left,
+    dark inner line opposite (and a faint outline in the light appearance). A transparent picture of the whole window
+    at device size; everything in it lies within a few pixels of the panel's edge."""
+    key = (size, round(scale, 3), shape, theme, margin, width, radius)
+    found = _layers.get(key)
+    if found is not None:
+        return found
+    img = QImage(size[0], size[1], QImage.Format_ARGB32_Premultiplied)
+    img.setDevicePixelRatio(scale)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(Qt.NoBrush)
+    rect = QRectF(margin, margin, width, shape)
+    center = rect.center()
+    k = 1.0 if theme == 'dark' else 0.8
+    peaks = [(135, RIM['tl'] * k), (315, RIM['br'] * k)]
+    white = QColor(255, 255, 255)
+    path = QPainterPath()
+    path.addRoundedRect(rect, radius, radius)
+    p.setClipPath(path)
+    for pen, sc in ((16, 0.05), (11, 0.07), (6, 0.09)):  # soft inner glow, 6 to 8 px visible
+        p.setPen(QPen(QBrush(conical(center, white, 0.0, [(a, v * sc) for a, v in peaks], RIM['width'] * 1.3)), pen))
+        p.drawRoundedRect(rect, radius, radius)
+    p.setClipping(False)
+    p.setPen(QPen(QBrush(conical(center, white, RIM['base'], peaks, RIM['width'])), RIM['pen']))
+    p.drawRoundedRect(rect.adjusted(0.6, 0.6, -0.6, -0.6), radius - 0.6, radius - 0.6)
+    dl = RIM['dark_line'] * (1.0 if theme == 'dark' else 0.6)
+    p.setPen(QPen(QBrush(conical(QPointF(center), QColor(0, 0, 0), dl * 0.25, [(45, dl), (225, dl)], 60)), 1.0))
+    p.drawRoundedRect(rect.adjusted(1.9, 1.9, -1.9, -1.9), radius - 1.9, radius - 1.9)
+    if theme == 'light':
+        p.setPen(QPen(QColor(0, 0, 0, 40), 1.0))
+        p.drawRoundedRect(rect.adjusted(-0.5, -0.5, 0.5, 0.5), radius + 0.5, radius + 0.5)
+    p.end()
+    _layers[key] = img
+    return img
+
+
 # -------------------------------------------------------------------- hotkey
 class HotkeyFilter(QAbstractNativeEventFilter):
-    """Delivers WM_HOTKEY from the GlobalHotkey registration to Qt (``callback``, None without a hotkey), and a
-    wallpaper change (WM_SETTINGCHANGE with SPI_SETDESKWALLPAPER) to ``on_wallpaper``."""
+    """Delivers WM_HOTKEY from the GlobalHotkey registration to Qt (``callback``, None without a hotkey)."""
 
-    def __init__(self, callback, on_wallpaper=None):
+    def __init__(self, callback):
         super().__init__()
         self.callback = callback
-        self.on_wallpaper = on_wallpaper
 
     def nativeEventFilter(self, event_type, message):
         if os.name == 'nt' and event_type == b'windows_generic_MSG':
@@ -905,6 +959,4 @@ class HotkeyFilter(QAbstractNativeEventFilter):
             if msg.message == 0x0312 and self.callback is not None:  # WM_HOTKEY
                 QTimer.singleShot(0, self.callback)
                 return True, 0
-            if msg.message == 0x001A and msg.wParam == 0x0014 and self.on_wallpaper is not None:
-                QTimer.singleShot(0, self.on_wallpaper)  # not consumed: every window may want it
         return False, 0

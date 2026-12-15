@@ -14,7 +14,6 @@ from pathlib import Path
 
 from . import paths
 
-LOOK = 'quiet-opaque-1'  # bump to move every settings file to a new look's defaults once (migrate)
 DEFAULTS = {
     # Folders Juno indexes and watches (absolute paths), added under Settings → Tracked folders.
     'tracked_folders': [],
@@ -63,10 +62,6 @@ DEFAULTS = {
     # UI
     'reduce_motion': False,
     'theme': 'system',           # 'system' (Automatic) | 'dark' | 'light'
-    # Off by default since the opaque look (2026-12): the live glass took 61 ms to the first frame against 26 ms, and
-    # twice the CPU while open, for no smoother motion. On: the panel shows what is behind it.
-    'see_through': False,
-    'look': LOOK,                # the look this settings file was last moved to (see migrate)
     'hotkey': 'Alt+Space' if sys.platform == 'darwin' else 'Ctrl+Alt+L',      # change in Settings; falls back if another app owns it
     'sidebar_collapsed': False,
     # Start with Windows: turned on once at first launch; after that only the Settings switch changes it.
@@ -142,8 +137,6 @@ def migrate(settings, loaded):
         settings['answer_context'] = loaded['ollama_context']
     if loaded.get('provider') == 'ollama':
         settings['provider'], settings['model'] = 'local', ''
-    if loaded.get('look') != LOOK:  # once: the opaque look replaces the live glass, which was on only as the old default
-        settings['see_through'], settings['look'] = False, LOOK
 
 
 class Settings(dict):

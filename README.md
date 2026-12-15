@@ -209,8 +209,7 @@ macOS leaves it free. Settings, the index and the log are in `~/Library/Applicat
 it from the menu bar and delete `Juno.app` and that folder.
 
 Setup offers the picture search model (about 1 GB, recommended) next to the search model, so photos can be found by
-describing them. On a Mac the see-through panel uses the system blur (Settings → General → See-through panel), and the
-Automatic theme follows macOS Light or Dark.
+describing them. On a Mac the Automatic theme follows macOS Light or Dark.
 
 <details>
 <summary><b>Other shortcuts on a Mac</b></summary>
@@ -310,7 +309,7 @@ Search is SQLite FTS5 (BM25) plus EmbeddingGemma 2 vectors, merged by reciprocal
 
 | Path | What it is |
 | --- | --- |
-| `juno/` | The app, shared by Windows and macOS. `juno/mac_glass.py` (see-through panel) and `juno/macdialog.py` (native dialogs) are Mac only. |
+| `juno/` | The app, shared by Windows and macOS. `juno/macos.py` (system settings) and `juno/macdialog.py` (native dialogs) are Mac only. |
 | `install.sh` | Mac installer and updater: downloads the newest `.zip` from Releases, or installs a `.dmg`/`.zip` you pass it. |
 | `packaging/build-mac.sh` | Builds `Juno.app` on a Mac and makes the `.dmg` and `.zip`. |
 | `packaging/build.cmd` | Builds the Windows folder and zip. |

@@ -1,4 +1,4 @@
-"""Juno desktop UI: a Spotlight-style floating glass panel.
+"""Juno desktop UI: a Spotlight-style floating panel.
 
 Search · Ask Juno · Knowledge · Settings live in one panel that springs open
 from a single search bar. A global shortcut (default Ctrl+Alt+L) shows/hides
@@ -28,12 +28,12 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QKeySequenceEdit, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSpinBox, QStackedWidget,
                                QSystemTrayIcon, QTextBrowser, QToolTip, QVBoxLayout, QWidget)
 
-from . import APP_NAME, __version__, ai, chats, config, connect, glass, keys, mac_glass, mcp_server, models, opener, paths, picker, power, providers, rag, render, rerank, startup
+from . import APP_NAME, __version__, ai, chats, config, connect, keys, mcp_server, models, opener, paths, picker, power, providers, rag, render, rerank, startup
 from .index import IMAGE_SUFFIXES, VIDEO_SUFFIXES, Index, IndexBusy, discover, video_frame_png
 from .watcher import FolderWatcher
 from .ui_kit import (DRIVER, Loop, Motion, PALETTES, PANEL_SHADOW, Spring, Toggle, app_icon, brand_pixmap, dot_pixmap, icon,
                      icon_pixmap, logo_pixmap,
-                     paint_glass, paint_glow, paint_shadow, palette_for, rgba, screen_dpr, snapped, sparkle_pixmap, stylesheet,
+                     paint_panel, paint_glow, edge_layer, device_size, EDGE_BAND, paint_shadow, palette_for, rgba, screen_dpr, snapped, sparkle_pixmap, stylesheet,
                      system_dark, HotkeyFilter, pt, text_families, text_font, tune_text)
 
 W, BAR, MAXH, M, R, FOOT = 780, 62, 600, 46, 26, 34
@@ -90,7 +90,6 @@ def wanted_hotkey(settings):
 SEARCH, ASK, SETTINGS, SETUP = range(4)  # SETUP: the first-run setup (SetupView)
 PLACEHOLDERS = {SEARCH: 'Search your files', ASK: 'Ask anything about your files', SETTINGS: 'Settings', SETUP: ''}
 PENDING_REUSE_SECONDS = 5
-MAC_GLASS_TINT = {'dark': 0.55, 'light': 0.5}  # macOS see-through panel: the body colour's opacity over the blur
 KIND_FILTERS = [('documents', 'Documents'), ('pdfs', 'PDFs'), ('slides', 'Slides'), ('spreadsheets', 'Sheets'), ('images', 'Images'),
                 ('videos', 'Videos'), ('text', 'Text & data')]
 DATE_FILTERS = [('Any time', 0), ('Past week', 7), ('Past month', 30), ('Past year', 365)]
@@ -3114,9 +3113,7 @@ class SettingsView(QWidget):
         self.theme = QComboBox()
         self.theme.addItems(['Automatic', 'Dark', 'Light'])
         self.theme.setMinimumWidth(150)
-        g.row('Theme', self.theme, 'Automatic follows what is behind the panel, or Windows' if os.name == 'nt' else 'Automatic follows macOS Light or Dark')
-        self.see_through = Toggle(pal)
-        g.row('See-through panel', self.see_through, 'Off: an opaque panel that needs no screen capture')
+        g.row('Theme', self.theme, 'Automatic follows Windows' if os.name == 'nt' else 'Automatic follows macOS')
         self.reduce_motion = Toggle(pal)
         g.row('Reduce motion', self.reduce_motion, 'Also follows the Windows animation setting')
         self.start_login = Toggle(pal)
@@ -3319,7 +3316,7 @@ class SettingsView(QWidget):
         self.video_interval.valueChanged.connect(lambda _: self.save_timer.start(800))
         self.keep_minutes.currentIndexChanged.connect(lambda _: self.save_timer.start(250))
         for toggle in (self.embed_enabled, self.ocr_enabled, self.reduce_motion, self.auto_index, self.search_on_gpu, self.save_chats,
-                       self.beyond, self.rerank_enabled, self.see_through, self.index_on_battery, self.picture_search,
+                       self.beyond, self.rerank_enabled, self.index_on_battery, self.picture_search,
                        self.code_search):
             toggle.toggled.connect(lambda _: self.save_timer.start(250))
         self.rerank_model.currentIndexChanged.connect(lambda _: (self.save_timer.start(250), self.show_rerank()))
@@ -3390,7 +3387,6 @@ class SettingsView(QWidget):
         self.save_chats.setChecked(bool(s.get('save_chat_history', True)))
         self.theme.setCurrentIndex({'system': 0, 'dark': 1, 'light': 2}.get(s.get('theme'), 0))
         self.reduce_motion.setChecked(bool(s.get('reduce_motion')))
-        self.see_through.setChecked(bool(s.get('see_through', False)))
         self.auto_index.setChecked(bool(s.get('auto_index', True)))
         self.index_on_battery.setChecked(bool(s.get('index_on_battery', False)))
         self.show_keep_loaded(ai.keep_alive_minutes(s))
@@ -4020,7 +4016,6 @@ class SettingsView(QWidget):
                   s.get('code_search', True))
         before_model = (s.get('provider'), s.get('model'))
         before_search = s.get('search_on_gpu')
-        before_glass = bool(s.get('see_through', False))
         s.update(compatible_base_url=self.compatible_url.text().strip())
         if self.effort.isEnabled() and self.effort.currentData() is not None:
             s['effort'] = self.effort.currentData()
@@ -4034,13 +4029,10 @@ class SettingsView(QWidget):
                   'reduce_motion': self.reduce_motion.isChecked(), 'auto_index': self.auto_index.isChecked(),
                   'keep_alive_minutes': self.keep_minutes.currentData(),
                   'save_chat_history': self.save_chats.isChecked(), 'answer_beyond_files': self.beyond.isChecked(),
-                  'rerank_enabled': self.rerank_enabled.isChecked(), 'rerank_model': self.rerank_model.currentData() or rerank.DEFAULT,
-                  'see_through': self.see_through.isChecked()})
+                  'rerank_enabled': self.rerank_enabled.isChecked(), 'rerank_model': self.rerank_model.currentData() or rerank.DEFAULT})
         s.save()
         self.win.watch_folders()
         Motion.detect(s)
-        if s['see_through'] != before_glass:
-            self.win.glass_setting_changed()
         self.win.apply_theme()
         self.win.refresh_status()
         self.win.ask_view.chats_changed()
@@ -4190,7 +4182,6 @@ class EdgeFade:
         win.update(win.edge_region())
         if win.edge >= 1.0:
             DRIVER.loops.discard(self)
-            win.sync_glass_busy()
 
 
 # ------------------------------------------------------------------ setup
@@ -5063,16 +5054,8 @@ class JunoWindow(QWidget):
         self.downloads.finished.connect(self.download_finished)
         self.watcher = FolderWatcher(parent=self)
         self.watcher.changed.connect(self.auto_index)
-        # Live glass (juno.glass): the engine exists on a real Windows display only; plain material everywhere else.
-        live_platform = glass.WINDOWS and QGuiApplication.platformName() not in ('offscreen', 'minimal')
-        self.glass = glass.Backdrop(on_change=self.glass_changed, on_theme=lambda theme: self.apply_theme(),
-                                    margin=M, width=W, radius=R, full_shape=MAXH) if live_platform else None
-        self.glass_live, self.glass_reason = False, 'not shown yet'
-        self.mac_glass, self.mac_glass_on = None, False  # macOS: the system blur under the panel (juno.mac_glass)
         self.edge, self.edge_fade = 1.0, EdgeFade(self)  # the resting shape's rim (0 while the height animates)
         self.setFixedSize(W + 2 * M, MAXH + 2 * M)
-        if self.glass is not None:
-            QTimer.singleShot(1500, self.warm_glass)
         QTimer.singleShot(2500, self.warm_icons)
 
         self.height_spring = Spring(BAR, 300, 0.86, self._height, precision=0.1)
@@ -5143,13 +5126,10 @@ class JunoWindow(QWidget):
 
     # ---------------------------------------------------------------- theme
     def current_theme(self):
-        """'dark' or 'light'. A fixed Theme setting wins; Automatic follows what is behind the panel with live glass
-        (the engine's appearance) and Windows otherwise."""
+        """'dark' or 'light'. A fixed Theme setting wins; Automatic follows the system."""
         setting = self.settings.get('theme')
         if setting in ('dark', 'light'):
             return setting
-        if self.glass_live and self.glass is not None and self.glass.theme:
-            return self.glass.theme
         return 'dark' if system_dark() else 'light'
 
     def apply_theme(self):
@@ -5165,10 +5145,6 @@ class JunoWindow(QWidget):
         placeholder.setColor(placeholder.ColorRole.Text, pal['text'])
         self.search.setPalette(placeholder)
         self.search_view.themed()
-        if self.glass_live:
-            self.glass.set_appearance(self.settings.get('theme'))
-        if self.mac_glass is not None:
-            self.mac_glass.set_theme(pal['name'])
         self.update()
 
     # ------------------------------------------------------------ geometry
@@ -5177,13 +5153,10 @@ class JunoWindow(QWidget):
 
     def _height(self, value):
         self.clip.setGeometry(M, M + BAR, W, max(0, int(value - BAR)))
-        if self.mac_glass is not None:
-            self.mac_glass.set_rect(M, self.height() - M - value, W, value)  # Cocoa: y from the bottom
         previous, self.painted_height = getattr(self, 'painted_height', None), value
         resting = value == self.height_spring.target
-        self.sync_glass_busy()
         if not resting and self.edge > 0:
-            # The resting shape's rim and lens band go; a simple hairline anchored to the top-left follows the edge.
+            # The resting shape's rim goes; a simple hairline anchored to the top-left follows the edge.
             self.edge = 0.0
             DRIVER.loops.discard(self.edge_fade)
             self.update()
@@ -5197,23 +5170,17 @@ class JunoWindow(QWidget):
         if previous is None or min(previous, value) < BAR + SEPARATOR_FADE:
             self.update()  # near the bar the separator line fades too
             return
-        # Only the band around the moving bottom edge (its rounded corners, lens band and shadow) changes: repaint just
+        # Only the band around the moving bottom edge (its rounded corners, rim and shadow) changes: repaint just
         # that, not the whole translucent window, which on Windows means re-sending every pixel of it to the compositor.
-        top = M + min(previous, value) - R - 2 - glass.BAND
+        top = M + min(previous, value) - R - 2 - EDGE_BAND
         bottom = M + max(previous, value) + PANEL_SHADOW['drop'] + PANEL_SHADOW['spread'] + 2
         self.update(0, int(top), self.width(), int(math.ceil(bottom - top)))
 
     def edge_region(self):
-        """The ring the resting shape's rim and lens band occupy: what the edge fade repaints."""
+        """The ring the resting shape's rim occupies: what the edge fade repaints."""
         rect = QRectF(M, M, W, self.height_spring.target).toAlignedRect()
-        inset = glass.BAND + 4
+        inset = EDGE_BAND + 4
         return QRegion(rect.adjusted(-3, -3, 3, 3)).subtracted(QRegion(rect.adjusted(inset, inset, -inset, -inset)))
-
-    def sync_glass_busy(self):
-        """The still-background check waits while the panel itself moves (height, drop-in, edge fade)."""
-        if self.glass_live:
-            self.glass.set_animating(self.height_spring in DRIVER.springs or self.appear in DRIVER.springs
-                                     or self.edge_fade in DRIVER.loops)
 
     def glow_region(self):
         rect = self.panel_rect().toAlignedRect()
@@ -5254,15 +5221,12 @@ class JunoWindow(QWidget):
 
     def update_height(self):
         target = MAXH if self.wants_expanded() else BAR
-        if self.glass_live:
-            self.glass.set_shape(target)  # the lens band is made for the shape the panel comes to rest in
         self.height_spring.to(target)
 
     DROP = 14  # the panel drops in from this far above
 
     def _appear(self, value):
         self.setWindowOpacity(max(0.0, min(1.0, value)))
-        self.sync_glass_busy()
         if hasattr(self, 'base_pos'):
             self._place((1 - value) * self.DROP)
         if self.hiding and value < 0.03:
@@ -5306,14 +5270,13 @@ class JunoWindow(QWidget):
         DRIVER.follow(screen, self)
         if tune_text(screen.devicePixelRatio()):
             self.apply_theme()  # re-polish: style-sheet fonts pick up the new rendering
-        if self.glass_live and self.isVisible() and not self.hiding and abs(screen.devicePixelRatio() - self.glass.scale) > 0.01:
-            self.open_glass(screen, visible=True)  # another screen: close and reopen the engine for it
 
     def show_panel(self):
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         area = screen.geometry()
         self.base_pos = QPoint(area.center().x() - self.width() // 2, area.top() + int(area.height() * 0.17) - M)
-        self.open_glass(screen)
+        if self.current_theme() != self.pal['name']:
+            self.apply_theme()  # Automatic: the system may have switched since the last showing
         self.hiding = False
         self.appear.snap(0 if not Motion.reduced else 1)
         self.native_base = None
@@ -5327,10 +5290,6 @@ class JunoWindow(QWidget):
         self.show()
         DRIVER.follow(self.screen(), self)
         self.native_base = self._native_base()
-        resting = glass.window_rect(int(self.winId())) if self.glass_live else None
-        if resting is not None:
-            # The capture rectangle is the window's resting rectangle as Windows has it (one more capture if it differs).
-            self.glass.move(resting)
         self._place(0 if Motion.reduced else self.DROP)
         self.raise_()
         self.activateWindow()
@@ -5352,8 +5311,6 @@ class JunoWindow(QWidget):
         if not self.isVisible():
             return
         self.hiding, self.appear_pending = True, False
-        if self.glass is not None:
-            self.glass.close(release=False)  # no hook, timer or job from now; the pictures stay for the fade-out
         if Motion.reduced:
             self.hide()
             self.hiding = False
@@ -5373,54 +5330,6 @@ class JunoWindow(QWidget):
         else:
             self.toggle_panel()
 
-    # ---------------------------------------------------------------- glass
-    def open_glass(self, screen, visible=False):
-        """Choose live glass or the plain material for this showing (section 3 of the design) and, for live glass, open
-        the engine on ``screen``: it captures what is behind the resting rectangle and waits up to 80 ms for the first
-        picture. ``visible``: reopen while shown (the rectangle is the window's own)."""
-        reason = glass.plain_reason(QGuiApplication.platformName(), bool(self.settings.get('see_through', False)))
-        self.open_mac_glass()
-        if reason is None and self.glass is None:
-            reason = 'platform'
-        hwnd = int(self.winId()) if reason is None else None
-        if reason is None and not glass.affinity_supported(hwnd):
-            reason = 'capture exclusion refused'
-        self.glass_live = False
-        if reason is None:
-            rect = glass.window_rect(hwnd) if visible else None
-            if rect is None:
-                rect = glass.native_rect(screen, self.base_pos.x(), self.base_pos.y(), self.width(), self.height())
-            self.glass_live = True  # the engine's first picture may switch the appearance (on_theme reads this)
-            self.glass.open(hwnd, rect, screen.devicePixelRatio(), int(self.height_spring.target), self.settings.get('theme'),
-                            'dark' if system_dark() else 'light', hidden=not self.isVisible(), others=self.other_windows)
-            if self.glass.failed:
-                reason, self.glass_live = 'first capture failed', False
-                self.glass.close()
-        elif self.glass is not None:
-            self.glass.close()
-        self.glass_reason = reason
-        if self.current_theme() != self.pal['name']:
-            self.apply_theme()
-
-    def open_mac_glass(self):
-        """macOS: the system blur under the panel when See-through panel is on (made on first use)."""
-        if sys.platform != 'darwin' or QGuiApplication.platformName() != 'cocoa':
-            return
-        want = bool(self.settings.get('see_through', False))
-        if want and self.mac_glass is None:
-            self.mac_glass = mac_glass.create(int(self.winId()), R)
-            if self.mac_glass is not None:
-                self.mac_glass.set_theme(self.pal['name'])
-                self._height(self.height_spring.value)
-        if self.mac_glass is not None:
-            self.mac_glass.set_visible(want)
-        self.mac_glass_on = want and self.mac_glass is not None
-
-    def other_windows(self):
-        """Juno's other visible top-level windows (popover, menu, tooltip, combo list): excluded from captures too."""
-        return [int(w.winId()) for w in QApplication.topLevelWidgets()
-                if w is not self and w.isVisible() and w.testAttribute(Qt.WA_WState_Created)]
-
     def warm_icons(self):
         """The file-type icons of what is indexed, fetched while the panel is hidden (FileIcons.warm)."""
         index = self.index
@@ -5428,52 +5337,13 @@ class JunoWindow(QWidget):
                 lambda types: FileIcons.warm(types, lambda: not self.isVisible()),
                 lambda error: logging.getLogger('juno').debug('Listing file types failed: %s', error))
 
-    def warm_glass(self):
-        """Lens maps and rim layers for the primary screen, built on the worker ahead of the first showing."""
-        screen = self.screen() or QGuiApplication.primaryScreen()
-        if self.glass is not None and screen is not None:
-            dpr = screen.devicePixelRatio()
-            self.glass.warm(glass.device_size(self.width(), self.height(), dpr), dpr)
-
-    def glass_changed(self):
-        """The engine has new pictures (or gave up): repaint the panel."""
-        if self.glass_live and self.glass.failed:
-            self.glass_live, self.glass_reason = False, 'capture failed'
-            self.glass.close()
-            if self.current_theme() != self.pal['name']:
-                self.apply_theme()
-        self.update(self.panel_rect().toAlignedRect().adjusted(-2, -2, 2, 2))
-
-    def glass_setting_changed(self):
-        """Settings → See-through panel changed: switch at once."""
-        if self.isVisible() and not self.hiding:
-            self.open_glass(self.screen() or QGuiApplication.primaryScreen(), visible=True)
-            self.update()
-
-    def wallpaper_changed(self):
-        if self.glass_live:
-            self.glass.event('wallpaper')
-
     def paint_body(self, p, rect):
         shape = int(round(rect.height()))
         layer = None
         if self.edge > 0 and shape in (BAR, MAXH):
             dpr = self.devicePixelRatioF()
-            layer = glass.edge_layer(glass.device_size(self.width(), self.height(), dpr), dpr, shape, self.pal['name'], M, W, R)
-        if self.glass_live:
-            try:
-                paint_glass(p, rect, R, self.pal, self.glass.picture(self.edge), self.glass.body_alpha, layer, self.edge)
-                return
-            except Exception as error:  # never an empty panel: the plain material, and plain for the rest of this showing
-                logging.getLogger('juno').warning('Glass painting failed, plain material for this showing: %r', error)
-                self.glass_live, self.glass_reason = False, 'paint failed'
-                self.glass.close()
-        pal = self.pal
-        if self.mac_glass_on:  # a tint over the system blur, light enough to see through and dense enough to read on
-            body = QColor(pal['body'])
-            body.setAlphaF(MAC_GLASS_TINT[pal['name']])
-            pal = dict(pal, body=body)
-        paint_glass(p, rect, R, pal, None, 1.0, layer, self.edge)
+            layer = edge_layer(device_size(self.width(), self.height(), dpr), dpr, shape, self.pal['name'], M, W, R)
+        paint_panel(p, rect, R, self.pal, layer, self.edge)
 
     # ---------------------------------------------------------------- paint
     def paintEvent(self, event):
@@ -5482,9 +5352,6 @@ class JunoWindow(QWidget):
         rect = self.panel_rect()
         paint_shadow(p, rect, R, self.pal['shadow'], **PANEL_SHADOW)
         self.paint_body(p, rect)
-        if self.glass_live:
-            area = event.rect()
-            self.glass.mark_dirty(area.x(), area.y(), area.width(), area.height())
         icon_rect = snapped(QRectF(M + 22, M + (BAR - 22) / 2, 22, 22), self)
         p.drawPixmap(icon_rect, sparkle_pixmap(22) if self.mode in (ASK, SETUP) else icon_pixmap(
             {SEARCH: 'search', SETTINGS: 'gear'}.get(self.mode, 'search'), 22, self.pal['secondary']), QRectF())
@@ -5662,9 +5529,6 @@ class JunoWindow(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
-        if self.glass is not None and not event.spontaneous():
-            self.glass.close()  # hidden: no hook, no timer, no job, pictures freed (lens maps and rim layers stay cached)
-            self.glass_live = False
         self.sync_priority()
 
     def sync_priority(self):
@@ -6305,8 +6169,8 @@ def run():
     except Exception as error:
         hotkey = None
         hotkey_error = str(error)
-    # The native event filter: WM_HOTKEY (when a shortcut is registered) and wallpaper changes for the live glass.
-    native = HotkeyFilter(window.hotkey_pressed if window.active_hotkey else None, on_wallpaper=window.wallpaper_changed)
+    # The native event filter: WM_HOTKEY (when a shortcut is registered).
+    native = HotkeyFilter(window.hotkey_pressed if window.active_hotkey else None)
     app.installNativeEventFilter(native)
     app._hotkey = (hotkey, native)
     window.settings_view.show_hotkey()
