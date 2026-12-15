@@ -7,6 +7,7 @@ use std::ptr::null_mut;
 use mupdf_sys as m;
 
 use crate::extract::{clean, split, ExtractError, Loc, Passage};
+use crate::vision::Img;
 
 /// pymupdf's TEXTFLAGS_TEXT: keep ligatures and whitespace, clip to the page, CIDs for unknown characters.
 const TEXT_FLAGS: i32 = 1 | 2 | 64 | 128;
@@ -58,8 +59,9 @@ unsafe fn call<T>(f: impl FnOnce(*mut *mut m::mupdf_error_t) -> T) -> Result<T, 
     Err(message)
 }
 
-/// The text of each page, as pymupdf's page.get_text('text') gives it.
-pub fn page_texts(path: &str) -> Result<Vec<String>, String> {
+/// Opens a PDF for ``f`` (this thread's context, the document and its page count); a password-protected PDF is an
+/// error, as in Python.
+fn with_document<T>(path: &str, f: impl FnOnce(*mut m::fz_context, *mut m::fz_document, i32) -> Result<T, String>) -> Result<T, String> {
     let c = CONTEXT.with(|ctx| ctx.0);
     if c.is_null() {
         return Err("MuPDF could not start".into());
@@ -75,23 +77,111 @@ pub fn page_texts(path: &str) -> Result<Vec<String>, String> {
                 return Err("PDF is password-protected".to_string());
             }
             let count = call(|e| m::mupdf_document_page_count(c, doc, e))?;
-            let mut pages = Vec::with_capacity(count.max(0) as usize);
-            let options = m::fz_stext_options { flags: TEXT_FLAGS, scale: 1.0, clip: std::mem::zeroed() };
-            for number in 0..count {
-                let page = call(|e| m::mupdf_load_page(c, doc, number, e))?;
-                let text = call(|e| m::mupdf_new_stext_page_from_page(c, page, &options, e)).map(|stext| {
-                    let text = plain_text(stext);
-                    m::fz_drop_stext_page(c, stext);
-                    text
-                });
-                m::fz_drop_page(c, page);
-                pages.push(text?);
-            }
-            Ok(pages)
+            f(c, doc, count)
         })();
         m::fz_drop_document(c, doc);
         result
     }
+}
+
+/// The text of page ``number`` (0-based), as pymupdf's page.get_text('text') gives it.
+unsafe fn page_text(c: *mut m::fz_context, doc: *mut m::fz_document, number: i32) -> Result<String, String> {
+    let options = m::fz_stext_options { flags: TEXT_FLAGS, scale: 1.0, clip: std::mem::zeroed() };
+    let page = call(|e| m::mupdf_load_page(c, doc, number, e))?;
+    let text = call(|e| m::mupdf_new_stext_page_from_page(c, page, &options, e)).map(|stext| {
+        let text = plain_text(stext);
+        m::fz_drop_stext_page(c, stext);
+        text
+    });
+    m::fz_drop_page(c, page);
+    text
+}
+
+/// Page ``number`` (0-based) drawn as an RGB picture, ``zoom`` times 72 dpi, annotations included (pymupdf's
+/// page.get_pixmap).
+unsafe fn render(c: *mut m::fz_context, doc: *mut m::fz_document, number: i32, zoom: f32) -> Result<Img, String> {
+    let page = call(|e| m::mupdf_load_page(c, doc, number, e))?;
+    let pixmap = call(|e| m::mupdf_page_to_pixmap(c, page, m::fz_scale(zoom, zoom), m::fz_device_rgb(c), false, true, e));
+    m::fz_drop_page(c, page);
+    let pixmap = pixmap?;
+    if pixmap.is_null() {
+        return Err("Could not draw the page".into());
+    }
+    let (w, h) = (m::fz_pixmap_width(c, pixmap).max(0) as usize, m::fz_pixmap_height(c, pixmap).max(0) as usize);
+    let (stride, n) = (m::fz_pixmap_stride(c, pixmap) as usize, m::fz_pixmap_components(c, pixmap) as usize);
+    let samples = m::fz_pixmap_samples(c, pixmap);
+    let mut data = Vec::with_capacity(w * h * 3);
+    if !samples.is_null() && n >= 3 {
+        for y in 0..h {
+            let row = std::slice::from_raw_parts(samples.add(y * stride), w * n);
+            for px in row.chunks_exact(n) {
+                data.extend_from_slice(&px[..3]);
+            }
+        }
+    }
+    m::fz_drop_pixmap(c, pixmap);
+    if data.len() != w * h * 3 {
+        return Err("Could not draw the page".into());
+    }
+    Ok(Img::from_raw(w, h, 3, data))
+}
+
+/// The text of each page, as pymupdf's page.get_text('text') gives it.
+pub fn page_texts(path: &str) -> Result<Vec<String>, String> {
+    with_document(path, |c, doc, count| (0..count).map(|number| unsafe { page_text(c, doc, number) }).collect())
+}
+
+/// Passages of a PDF, its pages with too little text read by OCR from a 200 dpi picture of the page (pdf(path,
+/// ocr_enabled=True, tables=False) in Python: the OCR layer's read of a scanned PDF).
+pub fn pages_with_ocr(path: &str, read: &dyn Fn(&Img) -> Result<String, String>) -> Result<Vec<Passage>, ExtractError> {
+    with_document(path, |c, doc, count| {
+        let mut passages = vec![];
+        for index in 0..count {
+            let number = index as i64 + 1;
+            let mut text = clean(&unsafe { page_text(c, doc, index) }?);
+            let mut ocr = false;
+            if text.chars().count() < 20 {
+                text = clean(&read(&unsafe { render(c, doc, index, 200.0 / 72.0) }?)?);
+                if !crate::media::meaningful(&text) {
+                    continue;
+                }
+                ocr = true;
+            }
+            for piece in split(&text) {
+                let mut loc = Loc::new();
+                loc.insert("page".into(), number.into());
+                if ocr {
+                    loc.insert("ocr".into(), true.into());
+                }
+                passages.push(Passage { kind: "page".into(), text: piece, loc });
+            }
+        }
+        Ok(passages)
+    })
+    .map_err(ExtractError::Failed)
+}
+
+/// [(page number, picture)] for ``pages`` (1-based) of a PDF, each drawn so its longest side is ``side`` pixels
+/// (pdf_page_images); numbers outside the document are left out.
+pub fn page_pictures(path: &str, pages: &[i64], side: usize) -> Result<Vec<(i64, Img)>, String> {
+    with_document(path, |c, doc, count| {
+        let mut found = vec![];
+        for &number in pages {
+            if number < 1 || number > count as i64 {
+                continue;
+            }
+            let bounds = unsafe {
+                let page = call(|e| m::mupdf_load_page(c, doc, number as i32 - 1, e))?;
+                let rect = call(|e| m::mupdf_bound_page(c, page, e));
+                m::fz_drop_page(c, page);
+                rect?
+            };
+            let longest = (bounds.x1 - bounds.x0).max(bounds.y1 - bounds.y0).max(1.0);
+            let zoom = (side as f64 / longest as f64) as f32;
+            found.push((number, unsafe { render(c, doc, number as i32 - 1, zoom) }?));
+        }
+        Ok(found)
+    })
 }
 
 /// The page's text as pymupdf writes it (JM_print_stext_page_as_text): the characters on the page, one newline per

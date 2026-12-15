@@ -10,7 +10,10 @@
 //! * The code layer, for AI tools (search_code): code files of the scanned folders are chunked into code.sqlite and
 //!   embedded (crate::code_index); with code search off, code.sqlite is deleted.
 //!
-//! OCR, picture vectors and PDF tables are still the Python app's (milestone 6): an index written here is one the
+//! * Layer 4, OCR: pictures, video frames and scanned PDF pages are read by OCR (crate::ocr) on worker threads, their
+//!   results kept in media_cache by content hash, so a copied or renamed file is not read again.
+//!
+//! Picture vectors and PDF tables are still the Python app's (milestone 6): an index written here is one the
 //! Python app carries on from, and Python's next update finds nothing to re-read or re-embed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,6 +55,11 @@ const EMBED_PAGE: usize = 2000; // passages read from the database at a time whi
 /// Name passages of "only new files" folders' old files get no vector.
 const NOT_SKIPPED: &str = "s.path NOT IN (SELECT path FROM files WHERE status='skipped')";
 const OCR_VERSION: &str = "rapidocr-v1";
+/// Python caches a PDF's OCR read with its tables, which the Rust reader does not read yet: Rust reads go under
+/// their own key, and a cached read with tables (Python's) is taken as it is.
+const PDF_READER: &str = "tables-v1";
+const PDF_OCR_WITHOUT_TABLES: &str = "no-tables";
+const LOSSLESS: &[&str] = &[".png", ".bmp", ".gif", ".webp", ".tif", ".tiff"];
 const CACHE_DAYS: f64 = 180.0;
 const REREAD_FOR_ENRICH: &[&str] = &[".docx", ".pptx", ".xlsx", ".md", ".markdown", ".txt"];
 const SKIPPED_NOTE: &str = "Already in the folder when it was tracked with only new files: found by its name only";
@@ -84,6 +92,10 @@ pub struct Summary {
     pub code_embedded: usize,
     /// 'battery' when an automatic run stopped after the text layer to wait for mains power.
     pub paused: Option<String>,
+    /// 'cpu' when OCR ran, else 'off'.
+    pub ocr_device: String,
+    pub ocr_read: usize,
+    pub cache_hits: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -537,7 +549,7 @@ pub fn update_with(
         return Err("AI passage contexts are on: this index is still updated by the Juno app".into());
     }
     let started = Instant::now();
-    let mut summary = Summary { threads: thread_budget(settings, background), ..Summary::default() };
+    let mut summary = Summary { threads: thread_budget(settings, background), ocr_device: "off".into(), ..Summary::default() };
     // Past the text layer a run stops when cancelled, or (an automatic run on battery) pauses until mains power.
     let battery = background && !settings.index_on_battery;
     let paused = std::cell::Cell::new(false);
@@ -740,6 +752,19 @@ pub fn update_with(
 
     if let Some(embedder) = embedder.filter(|_| !stopping()) {
         summary.embedded += embed_missing(&mut con, embedder, &stopping, progress, &mut summary.warnings)?;
+    }
+    // Layer 4: OCR of pictures, videos and scanned PDF pages, then vectors for what it read.
+    if ocr_on && !stopping() {
+        let interval = settings.video_interval as f64;
+        let keys: HashSet<String> = roots.roots.iter().map(|(_, k)| k.clone()).collect();
+        if ocr_layer(&mut con, settings, &roots, &keys, interval, cancel, &stopping, progress, &mut summary)? {
+            if let Some(embedder) = embedder.filter(|_| !stopping()) {
+                let mut quiet = |p: Progress| progress(Progress { phase: "reading pictures", ..p });
+                summary.embedded += embed_missing(&mut con, embedder, &stopping, &mut quiet, &mut summary.warnings)?;
+            }
+        }
+    }
+    if embedder.is_some() && !stopping() {
         summary.seconds_to_core = Some(round2(started.elapsed().as_secs_f64()));
     }
 
@@ -768,6 +793,343 @@ pub fn update_with(
     summary.seconds = round2(started.elapsed().as_secs_f64());
     progress(Progress { phase: "done", done: 1, total: 1 });
     Ok(summary)
+}
+
+// ------------------------------------------------------------------ layer 4: OCR
+
+/// What a file's OCR was read with (a video also with its frame interval).
+fn ocr_signature(path: &str, interval: f64) -> String {
+    if extract::VIDEO_SUFFIXES.contains(&suffix(path).as_str()) {
+        format!("{OCR_VERSION}|video:{}", interval as i64)
+    } else {
+        OCR_VERSION.to_string()
+    }
+}
+
+/// OCR queue order: scanned PDFs, lossless pictures (screenshots, scans), photos, then videos.
+fn ocr_priority(path: &str) -> u8 {
+    let s = suffix(path);
+    if s == ".pdf" {
+        0
+    } else if LOSSLESS.contains(&s.as_str()) {
+        1
+    } else if extract::IMAGE_SUFFIXES.contains(&s.as_str()) {
+        2
+    } else {
+        3
+    }
+}
+
+/// SHA-1 of a file's bytes (over 64 MiB: its size and its first and last MiB), as file_hash in Python.
+pub fn file_hash(path: &str) -> std::io::Result<String> {
+    use sha1::{Digest, Sha1};
+    use std::io::{Read as _, Seek, SeekFrom};
+    const BIG: u64 = 64 << 20;
+    const EDGE: usize = 1 << 20;
+    let mut handle = std::fs::File::open(path)?;
+    let size = handle.metadata()?.len();
+    let mut digest = Sha1::new();
+    if size > BIG {
+        digest.update(size.to_string().as_bytes());
+        let mut buffer = vec![0u8; EDGE];
+        handle.read_exact(&mut buffer)?;
+        digest.update(&buffer);
+        handle.seek(SeekFrom::End(-(EDGE as i64)))?;
+        handle.read_exact(&mut buffer)?;
+        digest.update(&buffer);
+    } else {
+        let mut buffer = vec![0u8; 1 << 20];
+        loop {
+            let n = handle.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buffer[..n]);
+        }
+    }
+    Ok(digest.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// One worker's read of one file (_OcrRunner._read).
+#[derive(Default)]
+struct OcrRead {
+    path: String,
+    stat: Option<(i64, i64)>,
+    hash: String,
+    /// the media_cache signature to take the result from, when it is cached
+    cached: Option<String>,
+    cancelled: bool,
+    changed: bool,
+    error: Option<String>,
+    passages: Vec<Passage>,
+    seconds: f64,
+}
+
+fn mtime_size(path: &str) -> std::io::Result<(i64, i64)> {
+    let st = stat_of(&std::fs::metadata(path)?);
+    Ok((st.mtime_ns, st.size))
+}
+
+/// The media_cache signatures a file's OCR read may be found under, in the order they are tried.
+fn ocr_cache_keys(path: &str, interval: f64) -> Vec<String> {
+    if suffix(path) == ".pdf" {
+        vec![format!("{OCR_VERSION}|{PDF_READER}"), format!("{OCR_VERSION}|{PDF_OCR_WITHOUT_TABLES}")]
+    } else {
+        vec![ocr_signature(path, interval)]
+    }
+}
+
+fn ocr_read(ocr: &crate::ocr::Ocr, home: &Path, path: &str, interval: f64, halt: &AtomicBool, cached: &HashSet<(String, String)>) -> OcrRead {
+    let mut result = OcrRead { path: path.to_string(), ..OcrRead::default() };
+    if halt.load(Ordering::Relaxed) {
+        result.cancelled = true;
+        return result;
+    }
+    let before = match mtime_size(path) {
+        Ok(stat) => stat,
+        Err(error) => {
+            result.error = Some(error.to_string().chars().take(300).collect());
+            return result;
+        }
+    };
+    result.stat = Some(before);
+    result.hash = match file_hash(path) {
+        Ok(hash) => hash,
+        Err(error) => {
+            result.error = Some(error.to_string().chars().take(300).collect());
+            return result;
+        }
+    };
+    if let Some(key) = ocr_cache_keys(path, interval).into_iter().find(|k| cached.contains(&(result.hash.clone(), k.clone()))) {
+        result.cached = Some(key);
+        return result;
+    }
+    let began = Instant::now();
+    match crate::media::ocr_passages(ocr, home, path, interval, halt) {
+        Ok(passages) => result.passages = passages,
+        Err(error) => {
+            let text = error.to_string();
+            result.error = Some(if text.is_empty() { "Could not read the file".into() } else { text.chars().take(300).collect() });
+        }
+    }
+    result.seconds = began.elapsed().as_secs_f64();
+    if halt.load(Ordering::Relaxed) {
+        result.cancelled = true; // a video read only in part
+    }
+    if mtime_size(path).ok() != Some(before) {
+        result.changed = true;
+    }
+    result
+}
+
+/// Layer 4: every picture, video and scanned PDF of the tracked folders whose OCR is missing or out of date is read on
+/// worker threads and written here as results come in (_queue_ocr, _OcrRunner and _apply_ocr in Python). True when
+/// anything was written.
+#[allow(clippy::too_many_arguments)]
+fn ocr_layer(
+    con: &mut Connection,
+    settings: &Settings,
+    roots: &Roots,
+    keys: &HashSet<String>,
+    interval: f64,
+    cancel: &AtomicBool,
+    stopping: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(Progress),
+    summary: &mut Summary,
+) -> Result<bool, String> {
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = con
+        .prepare(
+            "SELECT f.path, f.root, l.signature, l.status FROM files f LEFT JOIN layers l ON l.path = f.path AND l.layer = 'ocr' \
+             WHERE f.status = 'ok'",
+        )
+        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get(2)?, r.get(3)?)))?.collect())
+        .map_err(|e: rusqlite::Error| e.to_string())?;
+    let mut jobs: Vec<String> = rows
+        .into_iter()
+        .filter(|(path, root, signature, status)| {
+            if !keys.contains(root) {
+                return false;
+            }
+            let s = suffix(path);
+            if extract::is_media(&s) {
+                status.is_none() || status.as_deref() == Some("pending") || signature.as_deref() != Some(ocr_signature(path, interval).as_str())
+            } else {
+                s == ".pdf" && status.as_deref() == Some("pending")
+            }
+        })
+        .map(|(path, ..)| path)
+        .collect();
+    if jobs.is_empty() {
+        return Ok(false);
+    }
+    let Some(dir) = crate::ocr::model_dir(&settings.home) else {
+        summary.warnings.push(crate::ocr::missing(&settings.home).unwrap_or_default());
+        return Ok(false);
+    };
+    jobs.sort_by_key(|p| ocr_priority(p)); // stable: the rest in the order found
+    let cached: HashSet<(String, String)> = con
+        .prepare("SELECT hash, signature FROM media_cache WHERE layer='ocr'")
+        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .map_err(|e: rusqlite::Error| e.to_string())?;
+    let ocr = crate::ocr::Ocr::new(dir, summary.threads);
+    summary.ocr_device = "cpu".into();
+    let total = jobs.len();
+    let next = AtomicUsize::new(0);
+    let halt = AtomicBool::new(false);
+    let home = settings.home.clone();
+    let (sender, inbox) = mpsc::channel::<OcrRead>();
+    let mut written = false;
+    std::thread::scope(|scope| -> Result<(), String> {
+        for _ in 0..ocr.engine_count().min(total) {
+            let sender = sender.clone();
+            let (jobs, next, halt, cached, ocr, home) = (&jobs, &next, &halt, &cached, &ocr, &home);
+            scope.spawn(move || loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= jobs.len() {
+                    break;
+                }
+                if sender.send(ocr_read(ocr, home, &jobs[i], interval, halt, cached)).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(sender);
+        let mut done = 0;
+        progress(Progress { phase: "reading pictures", done, total });
+        for result in inbox.iter() {
+            if cancel.load(Ordering::Relaxed) || stopping() {
+                halt.store(true, Ordering::Relaxed);
+            }
+            written |= apply_ocr(con, roots, interval, result, summary)?;
+            done += 1;
+            progress(Progress { phase: "reading pictures", done, total });
+        }
+        Ok(())
+    })?;
+    Ok(written)
+}
+
+/// Stores one OCR result (_apply_ocr): its text passages replace the file's, its picture vectors stay. Dropped when the
+/// file changed since it was read. True when passages were written.
+fn apply_ocr(con: &mut Connection, roots: &Roots, interval: f64, result: OcrRead, summary: &mut Summary) -> Result<bool, String> {
+    let path = result.path.as_str();
+    let row: Option<(String, i64, i64, String)> = con
+        .query_row("SELECT root, mtime_ns, size, status FROM files WHERE path=?1", [path], |r| {
+            Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get::<_, Option<i64>>(1)?.unwrap_or(0), r.get::<_, Option<i64>>(2)?.unwrap_or(0), r.get::<_, Option<String>>(3)?.unwrap_or_default()))
+        })
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((root, mtime, size, status)) = row else { return Ok(false) };
+    let Some(stat) = result.stat.filter(|_| status == "ok" && !result.cancelled) else { return Ok(false) };
+    if result.changed || (mtime, size) != stat {
+        return Ok(false); // the file changed while it was read: the next update reads it again
+    }
+    let signature = ocr_signature(path, interval);
+    let detail: Option<String> = con
+        .query_row("SELECT detail FROM layers WHERE path=?1 AND layer='ocr'", [path], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let tx = con.transaction().map_err(|e| e.to_string())?;
+    if let Some(error) = &result.error {
+        tx.execute("INSERT OR REPLACE INTO layers VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![path, "ocr", signature, "error", error, detail, 0.0, now()])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        return Ok(false);
+    }
+    let pdf = suffix(path) == ".pdf";
+    let mut tables = false;
+    let mut passages = match &result.cached {
+        Some(key) => {
+            let payload: Option<Vec<u8>> = tx
+                .query_row("SELECT payload FROM media_cache WHERE hash=?1 AND layer='ocr' AND signature=?2", params![result.hash, key], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some(payload) = payload else { return Ok(false) }; // removed meanwhile: the next update reads the file
+            tx.execute("UPDATE media_cache SET used_at=?1 WHERE hash=?2 AND layer='ocr' AND signature=?3", params![now(), result.hash, key])
+                .map_err(|e| e.to_string())?;
+            summary.cache_hits += 1;
+            tables = pdf && key.ends_with(PDF_READER);
+            cached_passages(&payload)?
+        }
+        None => {
+            let key = ocr_cache_keys(path, interval).pop().unwrap_or_default();
+            let rows: Vec<Value> = result.passages.iter().map(|p| json!([p.kind, p.text, Value::Object(p.loc.clone())])).collect();
+            tx.execute("INSERT OR REPLACE INTO media_cache VALUES(?1,?2,?3,?4,?5)", params![result.hash, "ocr", key, python_json(&Value::Array(rows)).into_bytes(), now()])
+                .map_err(|e| e.to_string())?;
+            summary.ocr_read += 1;
+            result.passages
+        }
+    };
+    let (mut status, mut error) = ("ok", String::new());
+    if passages.is_empty() {
+        if pdf {
+            (status, error) = ("error", "No readable text".to_string());
+        } else {
+            passages = vec![name_only(path)];
+        }
+    }
+    let st = Stat { mtime_ns: mtime, size, file_time: 0.0 };
+    write_text_passages(&tx, roots, &root, path, &st, status, &error, &passages)?;
+    if tables {
+        tx.execute("INSERT OR REPLACE INTO pdf_tables VALUES(?1,?2)", params![path, PDF_READER]).map_err(|e| e.to_string())?;
+    }
+    let seconds = (result.seconds * 1000.0).round() / 1000.0;
+    tx.execute("INSERT OR REPLACE INTO layers VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![path, "ocr", signature, "ok", "", detail, seconds, now()])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    if pdf && status == "error" {
+        summary.errors += 1;
+    }
+    Ok(true)
+}
+
+/// Passages from a media_cache payload: a JSON list of [kind, text, location].
+fn cached_passages(payload: &[u8]) -> Result<Vec<Passage>, String> {
+    let rows: Vec<Value> = serde_json::from_slice(payload).map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let row = row.as_array()?;
+            Some(Passage { kind: row.first()?.as_str()?.to_string(), text: row.get(1)?.as_str()?.to_string(), loc: row.get(2)?.as_object()?.clone() })
+        })
+        .collect())
+}
+
+/// Replaces a file's text passages (_write with clear=False): its picture vectors and layer rows stay; passages that
+/// read the same as before keep their vectors.
+#[allow(clippy::too_many_arguments)]
+fn write_text_passages(con: &Connection, roots: &Roots, root: &str, path: &str, st: &Stat, status: &str, error: &str, passages: &[Passage]) -> Result<(), String> {
+    let mut kept: HashMap<String, (i64, Vec<u8>)> = HashMap::new();
+    {
+        let mut statement = con
+            .prepare_cached(
+                "SELECT f.text, v.dim, v.vector FROM segments s JOIN fts f ON f.rowid = s.id \
+                 JOIN vectors v ON v.segment_id = s.id WHERE s.path=?1 AND s.kind != 'picture'",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = statement.query_map([path], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?)))).map_err(|e| e.to_string())?;
+        for row in rows.flatten() {
+            kept.insert(row.0, row.1);
+        }
+    }
+    let ids = ids_of(con, "SELECT id FROM segments WHERE path=?1 AND kind != 'picture'", path)?;
+    for batch in ids.chunks(500) {
+        let marks = vec!["?"; batch.len()].join(",");
+        for table in ["DELETE FROM fts WHERE rowid", "DELETE FROM vectors WHERE segment_id", "DELETE FROM segments WHERE id"] {
+            con.execute(&format!("{table} IN ({marks})"), rusqlite::params_from_iter(batch)).map_err(|e| e.to_string())?;
+        }
+    }
+    touch_vectors(con)?;
+    let name = name_terms(path);
+    for (order, passage) in passages.iter().enumerate() {
+        let text = search_text(roots, path, passage);
+        let id = insert_passage(con, path, order as i64, passage, &text, &name)?;
+        if let Some((dim, vector)) = kept.get(&text) {
+            con.execute("INSERT OR REPLACE INTO vectors VALUES(?1,?2,?3)", params![id, dim, vector]).map_err(|e| e.to_string())?;
+        }
+    }
+    files_row(con, path, root, st, status, error, passages.len())
 }
 
 /// The code layer: chunks and keyword rows for changed code files of the scanned folders, files of untracked

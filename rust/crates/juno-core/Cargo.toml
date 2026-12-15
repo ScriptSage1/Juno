@@ -28,6 +28,11 @@ ruff_python_ast = { git = "https://github.com/astral-sh/ruff", tag = "0.17.7" }
 ruff_text_size = { git = "https://github.com/astral-sh/ruff", tag = "0.17.7" }
 # The folder watcher (watcher.rs): ReadDirectoryChangesW on Windows, one recursive watch per tracked folder
 notify = "9"
+# OCR (ocr.rs): RapidOCR's ONNX models on ONNX Runtime, linked in (pyke's prebuilt binaries)
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-31"] }
+# pictures for OCR and picture vectors (media.rs), as Pillow opens them
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff"] }
+sha1 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 # Shortcuts (.lnk) through the shell's IShellLinkW, as juno/shortcut.py does: no PowerShell (Defender flags that)

@@ -39,6 +39,8 @@ fn phase_label(phase: &str) -> &str {
         "embedding" => "Learning meaning",
         "reading code" => "Reading code",
         "learning code" => "Learning code",
+        "reading pictures" => "Reading pictures",
+        "embedding pictures" => "Learning pictures",
         other => other,
     }
 }

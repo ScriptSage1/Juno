@@ -6,6 +6,7 @@
 //!   juno-rs code-index FOLDER... [--keyword] [--home DIR]                             build code.sqlite (search_code)
 //!   juno-rs startup [status|enable|disable|refresh] [--folder DIR]                    start Juno at sign-in
 //!   juno-rs shortcut read PATH                                                        what a .lnk starts, as JSON
+//!   juno-rs ocr FILE... [--threads N] [--interval S]                      text OCR reads, one JSON line per file
 //!   juno-rs bench QUERIES.txt [--repeat N] [--hybrid] [--home DIR]                        search time per query
 //!   juno-rs --mcp [--home DIR]                                                         the MCP server on stdin/stdout
 //!   juno-rs ask "question" [--provider KIND] [--model M] [--scope FILE] [--json] [--home DIR]  an answer from the files
@@ -174,6 +175,36 @@ fn run() -> Result<(), String> {
             let path = args.get(1).filter(|_| args.first().map(String::as_str) == Some("read")).ok_or("usage: shortcut read PATH")?;
             let link = juno_core::shortcut::read(std::path::Path::new(path))?;
             println!("{}", serde_json::to_string(&link).unwrap());
+            Ok(())
+        }
+        "ocr" => {
+            // what the OCR layer reads in pictures, videos and scanned PDFs: {path, passages, seconds} or {path, error}
+            let threads: usize = take_value(&mut args, "--threads").and_then(|v| v.parse().ok()).unwrap_or(4);
+            let interval: f64 = take_value(&mut args, "--interval").and_then(|v| v.parse().ok()).unwrap_or(10.0);
+            let dir = juno_core::ocr::model_dir(&settings.home).ok_or_else(|| juno_core::ocr::missing(&settings.home).unwrap_or_default())?;
+            let ocr = juno_core::ocr::Ocr::new(dir, threads);
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            if take_flag(&mut args, "--lines") {
+                // development: each picture's raw lines (corners, text, score) before layout
+                for path in &args {
+                    let picture = juno_core::media::open_picture(std::path::Path::new(path))?;
+                    let lines = ocr.read_lines(&picture)?;
+                    let rows: Vec<serde_json::Value> = lines.iter().map(|l| serde_json::json!([l.corners, l.text, l.score])).collect();
+                    println!("{}", serde_json::json!({"path": path, "lines": rows}));
+                }
+                return Ok(());
+            }
+            for path in &args {
+                let started = Instant::now();
+                let line = match juno_core::media::ocr_passages(&ocr, &settings.home, path, interval, &cancel) {
+                    Ok(passages) => {
+                        let rows: Vec<serde_json::Value> = passages.iter().map(|p| serde_json::json!([p.kind, p.text, p.loc])).collect();
+                        serde_json::json!({"path": path, "passages": rows, "seconds": started.elapsed().as_secs_f64()})
+                    }
+                    Err(error) => serde_json::json!({"path": path, "error": error.to_string()}),
+                };
+                println!("{line}");
+            }
             Ok(())
         }
         "bench" => {

@@ -1,9 +1,10 @@
 """Indexing parity: the Python app (juno/index.py, layers 1 and 2) and the Rust core (juno-rs index) on the same folders.
 
-    python rust/parity/index_parity.py --folder FOLDER [--folder FOLDER ...]
+    python rust/parity/index_parity.py --folder FOLDER [--folder FOLDER ...] [--ocr]
 
 Indexes the folders twice in scratch data folders (OCR, code search and the later layers off, so both stop after the
-names and text layers), then compares what they wrote: files rows, passages (kind, text, location), full-text rows,
+names and text layers; with --ocr, the OCR layer too, on the CPU, without vectors or PDF tables), then compares what
+they wrote: files rows, passages (kind, text, location), full-text rows,
 layer rows and meta. Then each app updates the other's index, which must find nothing to read again.
 Prints a summary and the first differences; exits 1 if anything differs. Build first: rust\\cargo.cmd build --release."""
 import argparse
@@ -22,16 +23,24 @@ EXE = REPO / 'rust' / 'target' / 'release' / ('juno-rs.exe' if os.name == 'nt' e
 sys.path.insert(0, str(REPO))
 
 
+OCR = '--ocr' in sys.argv
+
+
 def settings_file(home, folders):
     home.mkdir(parents=True, exist_ok=True)
-    (home / 'settings.json').write_text(json.dumps({'tracked_folders': folders, 'ocr_enabled': False, 'code_search': False,
-                                                    'setup_done': True}), encoding='utf-8')
+    settings = {'tracked_folders': folders, 'ocr_enabled': OCR, 'code_search': False, 'setup_done': True}
+    if OCR:
+        settings.update(ocr_device='cpu', embed_enabled=False, picture_search=False)
+    (home / 'settings.json').write_text(json.dumps(settings), encoding='utf-8')
 
 
 def python_update(home):
     from juno import config, index
     idx = index.Index(config.load(home, retire=False))
-    idx._core_layers = lambda *args, **kwargs: None  # stop after layer 2 (meaning, OCR, pictures, PDF tables are later layers)
+    if OCR:
+        idx._read_pdf_tables = lambda *args, **kwargs: False  # not in the Rust indexer yet
+    else:
+        idx._core_layers = lambda *args, **kwargs: None  # stop after layer 2 (meaning, OCR, pictures, PDF tables are later layers)
     started = time.perf_counter()
     summary = idx.update()
     seconds = time.perf_counter() - started
@@ -41,7 +50,13 @@ def python_update(home):
 
 def rust_update(home):
     started = time.perf_counter()
-    out = subprocess.run([str(EXE), 'index', '--quiet', '--keyword', '--home', str(home)], capture_output=True, text=True, encoding='utf-8')
+    env = dict(os.environ)
+    if OCR:
+        import imageio_ffmpeg
+        import rapidocr
+        env.update(JUNO_OCR_DIR=str(Path(rapidocr.__file__).parent / 'models'), JUNO_FFMPEG=imageio_ffmpeg.get_ffmpeg_exe())
+    out = subprocess.run([str(EXE), 'index', '--quiet', '--keyword', '--home', str(home)], capture_output=True, text=True, encoding='utf-8',
+                         env=env)
     seconds = time.perf_counter() - started
     if out.returncode:
         sys.exit(f'juno-rs index failed:\n{out.stderr}')
@@ -94,6 +109,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--folder', required=True, action='append')
     parser.add_argument('--show', type=int, default=8)
+    parser.add_argument('--ocr', action='store_true', help='also the OCR layer (pictures, videos, scanned PDF pages)')
     args = parser.parse_args()
     if not EXE.exists():
         sys.exit(f'{EXE} not found: run rust\\cargo.cmd build --release')
@@ -119,8 +135,8 @@ def main():
             'python_seconds': round(py_seconds, 2), 'rust_seconds': round(rs_seconds, 2),
             'python_on_rust_index': {k: again_py[k] for k in ('changed', 'indexed', 'removed')},
             'rust_on_python_index': {k: again_rs[k] for k in ('changed', 'indexed', 'removed')},
-            'python_status': {k: py_summary[k] for k in ('indexed', 'errors', 'unsupported')},
-            'rust_status': {k: rs_summary[k] for k in ('indexed', 'errors', 'unsupported')}}, indent=1))
+            'python_status': {k: py_summary.get(k) for k in ('indexed', 'errors', 'unsupported', 'ocr_read', 'cache_hits')},
+            'rust_status': {k: rs_summary.get(k) for k in ('indexed', 'errors', 'unsupported', 'ocr_read', 'cache_hits')}}, indent=1))
         for what, key, left, right in differ[:args.show]:
             print(f'\n--- {what}: {key}\n  python: {str(left)[:700]}\n  rust:   {str(right)[:700]}')
         clean = not differ and not any(again_py[k] for k in ('changed', 'indexed')) and not any(again_rs[k] for k in ('changed', 'indexed'))

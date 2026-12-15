@@ -126,7 +126,22 @@ Each milestone ends with a parity check against the Python app on the benchmark 
      scratch folder: one catch-up run, one run per new file, none for a dot-folder or a lock file, new code indexed.
      Still Python's: the macOS LaunchAgent, the Start menu shortcut, notifications, low priority while hidden, and
      the Settings switch (with the Settings pages).
-   - Still to do: OCR and picture layers and picture vectors, the reranker, model downloads, first-run setup, Settings.
+   - OCR layer: done. `juno-core::ocr` is RapidOCR as Juno runs it (PP-OCRv6 detection and recognition, the
+     angle classifier) on ONNX Runtime through `ort`, CPU only, no memory arena; `juno-core::vision` holds the
+     OpenCV 5 and Pillow pieces it needs, ported to give the same pixels and boxes (bilinear and Pillow resizing,
+     thumbnails, contours, convex hull, minAreaRect and boxPoints, Clipper's round offset, the cubic perspective
+     crop); `juno-core::media` opens pictures (EXIF orientation, transparency on white) and reads videos through
+     ffmpeg (one frame per `video_interval` seconds, at most 120, repeated frames and text skipped); scanned PDF
+     pages are rendered at 200 dpi by MuPDF. The indexer's layer 4 reads every picture, video and scanned PDF whose
+     OCR is missing or out of date on worker threads, keeps each read in media_cache by SHA-1 (a copy is not read
+     again; Python's cached PDF reads, made with tables, are taken as they are) and replaces the file's text
+     passages, its picture vectors kept, then embeds what it read. `juno-rs ocr FILE...` prints what it reads.
+     Parity: `rust/parity/ocr_parity.py` on 374 files (scans, screenshots, charts, photos, videos, a scanned
+     PDF): 372 (99.5%) read word for word as Python, mean text similarity 1.000 (none below 0.9); the other 2 differ by one character where
+     ONNX Runtime 1.31 and Python's 1.24.4 tip a borderline letter. `index_parity.py --ocr` on 38 pictures,
+     videos and scans: passages, locations and layer rows identical, and each app finds nothing to read again in
+     the other's index. Still Python's: OCR on the graphics card (DirectML), PDF tables.
+   - Still to do: picture vectors (the picture projector), the reranker, model downloads, first-run setup, Settings.
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 
 ## Building

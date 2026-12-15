@@ -16,10 +16,13 @@ pub mod providers;
 pub mod runtime;
 pub mod location;
 pub mod mcp;
+pub mod media;
+pub mod ocr;
 pub mod settings;
 pub mod shortcut;
 pub mod startup;
 pub mod text;
+pub mod vision;
 pub mod watcher;
 
 pub use index::{Excerpt, Index, SearchOptions, SearchResult};

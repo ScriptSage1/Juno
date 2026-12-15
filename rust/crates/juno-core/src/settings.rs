@@ -31,6 +31,10 @@ pub struct Settings {
     pub hotkey: String,
     /// Read text in pictures, videos and scanned PDF pages (the OCR layer).
     pub ocr_enabled: bool,
+    /// 'auto' (DirectML on a discrete GPU, else CPU) | 'gpu' | 'cpu'; OCR here runs on the CPU for now
+    pub ocr_device: String,
+    /// Seconds between the video frames OCR reads.
+    pub video_interval: u64,
     /// AI-written passage contexts (contextual_chunks): the Rust indexer leaves an index with them to Python for now.
     pub contextual_chunks: bool,
     /// Folders tracked as "only new files from now on": folder → epoch seconds.
@@ -101,6 +105,8 @@ impl Settings {
             theme: text("theme", "system"),
             hotkey: text("hotkey", if cfg!(target_os = "macos") { "Alt+Space" } else { "Ctrl+Alt+L" }),
             ocr_enabled: raw.get("ocr_enabled").and_then(Value::as_bool).unwrap_or(true),
+            ocr_device: text("ocr_device", "auto"),
+            video_interval: whole("video_interval").filter(|n| *n != 0).unwrap_or(10).max(1) as u64,
             contextual_chunks: raw.get("contextual_chunks").and_then(Value::as_bool).unwrap_or(false),
             folder_since: raw
                 .get("folder_since")
