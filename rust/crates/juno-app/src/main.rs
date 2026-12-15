@@ -1,5 +1,7 @@
 //! Juno's panel in Rust (milestone 2 of docs/RUST_REWRITE.md): the search bar, results grouped as the Python app
-//! groups them, the preview, the shortcut and the tray icon. Searches run on a worker thread over juno-core.
+//! groups them, the preview, the shortcut and the tray icon. Searches run on a worker thread over juno-core:
+//! keyword matches show at once, and meaning matches join them when the query's vector arrives from the llama.cpp
+//! search server (a thread of its own asks for it, so typing never waits for a server).
 //!
 //!   juno [--home DIR] [--hidden]            run (the panel opens at once unless --hidden)
 //!   juno --snapshot DIR [--home DIR]        draw each state in both themes to PNG files, then quit
@@ -15,6 +17,8 @@ use std::sync::mpsc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use juno_core::embed::{Embedder, Ready};
+use juno_core::runtime::Runtime;
 use juno_core::{data_home, Excerpt, Index, SearchOptions, SearchResult, Settings};
 use regex::Regex;
 use slint::winit_030::{winit, WinitWindowAccessor, EventResult};
@@ -29,6 +33,8 @@ const EXCERPT_CHARS: usize = 2400;
 
 enum Job {
     Search(u64, String),
+    /// A query's vector (or why there is none), from the meaning thread.
+    Meaning(u64, String, Result<Vec<f32>, String>),
     Excerpt(u64, String, i64),
 }
 
@@ -43,6 +49,8 @@ struct State {
     weak_open: bool,
     selected: i32,
     excerpt_generation: u64,
+    /// The search whose results the list shows (a meaning update of that search keeps the selection).
+    presented: u64,
     open: bool,
     jobs: Option<mpsc::Sender<Job>>,
 }
@@ -62,8 +70,8 @@ fn send(job: Job) {
 // ------------------------------------------------------------------ the worker
 
 /// Runs searches and reads excerpts off the UI thread. When the user types faster than search, only the newest
-/// query is run.
-fn worker(settings: Settings, jobs: mpsc::Receiver<Job>, ui: slint::Weak<Panel>) {
+/// query is run. ``meaning``: where queries go for their vectors (None: meaning search is off or unavailable).
+fn worker(settings: Settings, jobs: mpsc::Receiver<Job>, meaning: Option<mpsc::Sender<(u64, String)>>, ui: slint::Weak<Panel>) {
     let index = Index::open(&settings);
     let status = match &index {
         Ok(index) => {
@@ -73,21 +81,46 @@ fn worker(settings: Settings, jobs: mpsc::Receiver<Job>, ui: slint::Weak<Panel>)
         Err(_) => String::new(),
     };
     let _ = ui.upgrade_in_event_loop(move |ui| ui.set_status(status.into()));
+    let options = SearchOptions { limit: LIMIT, include_weak: true, ..SearchOptions::default() };
+    let mut latest = 0u64;
     while let Ok(first) = jobs.recv() {
-        let (mut search, mut excerpt) = (None, None);
+        let (mut search, mut vector, mut excerpt) = (None, None, None);
         for job in std::iter::once(first).chain(jobs.try_iter()) {
             match job {
                 Job::Search(..) => search = Some(job),
+                Job::Meaning(..) => vector = Some(job),
                 Job::Excerpt(..) => excerpt = Some(job),
             }
         }
         if let Some(Job::Search(generation, query)) = search {
-            let options = SearchOptions { limit: LIMIT, include_weak: true, ..SearchOptions::default() };
+            latest = generation;
             let found = match &index {
-                Ok(index) => index.search(&query, &options).map_err(|e| e.to_string()),
+                Ok(index) => index.search(&query, &options, None).map_err(|e| e.to_string()),
                 Err(error) => Err(error.to_string()),
             };
-            let _ = ui.upgrade_in_event_loop(move |ui| show_results(&ui, generation, query, found));
+            match (&meaning, &found) {
+                (Some(meaning), Ok(results)) => {
+                    let _ = meaning.send((generation, query.clone()));
+                    // Keyword matches show now; a list with no strong match waits for meaning (it would flash
+                    // "No results" first for a question like "trouble sleeping").
+                    if results.iter().any(|r| !r.weak) {
+                        let _ = ui.upgrade_in_event_loop(move |ui| show_results(&ui, generation, query, found, false));
+                    }
+                }
+                _ => {
+                    let _ = ui.upgrade_in_event_loop(move |ui| show_results(&ui, generation, query, found, false));
+                }
+            }
+        }
+        if let Some(Job::Meaning(generation, query, vector)) = vector {
+            if generation == latest {
+                let ready = Ready { query: query.clone(), vector };
+                let found = match &index {
+                    Ok(index) => index.search(&query, &options, Some(&ready)).map_err(|e| e.to_string()),
+                    Err(error) => Err(error.to_string()),
+                };
+                let _ = ui.upgrade_in_event_loop(move |ui| show_results(&ui, generation, query, found, true));
+            }
         }
         if let Some(Job::Excerpt(generation, path, segment)) = excerpt {
             let text = match &index {
@@ -95,6 +128,19 @@ fn worker(settings: Settings, jobs: mpsc::Receiver<Job>, ui: slint::Weak<Panel>)
                 Err(error) => Err(error.to_string()),
             };
             let _ = ui.upgrade_in_event_loop(move |ui| show_excerpt(&ui, generation, text));
+        }
+    }
+}
+
+/// Asks the search server for each query's vector (only the newest of those waiting) and hands it to the worker.
+/// Starts or finds the server first, so the first search after launch rarely waits for it.
+fn meaning_thread(embedder: Embedder, queries: mpsc::Receiver<(u64, String)>, worker: mpsc::Sender<Job>) {
+    let _ = embedder.runtime.wake();
+    while let Ok(first) = queries.recv() {
+        let (generation, query) = queries.try_iter().last().unwrap_or(first);
+        let vector = embedder.embed_query(&query).map(|v| v.into_iter().map(|x| x as f32).collect());
+        if worker.send(Job::Meaning(generation, query, vector)).is_err() {
+            break;
         }
     }
 }
@@ -169,14 +215,17 @@ fn meta(result: &SearchResult) -> String {
         .join(" · ")
 }
 
-fn show_results(ui: &Panel, generation: u64, query: String, found: Result<Vec<SearchResult>, String>) {
+/// ``refined``: the same query again with meaning matches; the selected file stays selected if it is still there.
+fn show_results(ui: &Panel, generation: u64, query: String, found: Result<Vec<SearchResult>, String>, refined: bool) {
     let current = STATE.with_borrow_mut(|s| {
         if generation != s.generation {
-            return false;
+            return None;
         }
         if query != s.query {
             s.weak_open = false;
         }
+        let update = refined && s.presented == generation;
+        s.presented = generation;
         s.query = query;
         match found {
             Ok(found) => {
@@ -188,10 +237,10 @@ fn show_results(ui: &Panel, generation: u64, query: String, found: Result<Vec<Se
                 ui.set_message(error.into());
             }
         }
-        true
+        Some(update)
     });
-    if current {
-        present(ui, true);
+    if let Some(update) = current {
+        present(ui, !update);
     }
 }
 
@@ -199,6 +248,7 @@ fn show_results(ui: &Panel, generation: u64, query: String, found: Result<Vec<Se
 /// the weaker matches when asked for; one row per file.
 fn present(ui: &Panel, fresh: bool) {
     let select = STATE.with_borrow_mut(|s| {
+        let previous = (s.selected >= 0).then(|| s.shown.get(s.selected as usize).map(|r| r.path.clone())).flatten();
         let mut seen = std::collections::HashSet::new();
         let unique: Vec<&SearchResult> = s.found.iter().filter(|r| seen.insert(r.path.as_str())).collect();
         let strong: Vec<&SearchResult> = unique.iter().copied().filter(|r| !r.weak).collect();
@@ -264,7 +314,12 @@ fn present(ui: &Panel, fresh: bool) {
         s.places = places;
         ui.set_rows(ModelRc::new(VecModel::from(rows)));
         ui.set_rows_height(top);
-        let keep = if fresh { 0 } else { s.selected.clamp(0, s.shown.len() as i32 - 1) };
+        let before = previous.as_deref();
+        let keep = if fresh {
+            0
+        } else {
+            before.and_then(|p| s.shown.iter().position(|r| r.path == p)).map(|i| i as i32).unwrap_or(0)
+        };
         s.selected = -1;
         (!s.shown.is_empty()).then_some(keep)
     });
@@ -606,11 +661,18 @@ fn main() {
     ui.global::<Theme>().set_choice(settings.theme.clone().into());
 
     let (jobs, inbox) = mpsc::channel();
-    STATE.with_borrow_mut(|s| s.jobs = Some(jobs));
+    STATE.with_borrow_mut(|s| s.jobs = Some(jobs.clone()));
+    // Meaning search, unless it is off, its engine or model is missing, or this is a snapshot or a measurement.
+    let embedder = Embedder::from_settings(&settings, Runtime::new(&settings)).filter(|e| e.available().is_none());
+    let meaning = embedder.filter(|_| snapshot.is_none() && measure.is_none()).map(|embedder| {
+        let (queries, waiting) = mpsc::channel();
+        std::thread::Builder::new().name("meaning".into()).spawn(move || meaning_thread(embedder, waiting, jobs)).expect("meaning thread");
+        queries
+    });
     {
         let settings = settings.clone();
         let weak = ui.as_weak();
-        std::thread::Builder::new().name("search".into()).spawn(move || worker(settings, inbox, weak)).expect("search thread");
+        std::thread::Builder::new().name("search".into()).spawn(move || worker(settings, inbox, meaning, weak)).expect("search thread");
     }
 
     ui.on_edited({

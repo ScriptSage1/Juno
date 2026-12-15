@@ -334,15 +334,18 @@ fn has_identifier(words: &[String], forms: &[Form], typing: bool) -> bool {
     forms.iter().any(|f| if typing { starts(words, f) } else { contains(words, f) })
 }
 
-/// Whether a passage is a strong enough match for the query to show (keyword search; meaning search adds its own
-/// floor in milestone 4). ``text`` is what keyword search saw for the passage (its search text and file name).
+/// Whether a passage is a strong enough match for the query to show (or to answer from).
+/// ``text`` is what keyword search saw for the passage (its search text and file name); ``similarity`` its cosine
+/// similarity to the query, when meaning search scored it.
+/// * A picture vector: its similarity must reach the model's picture floor.
 /// * A query that is only identifiers, codes or dates: the passage must contain one of them exactly.
 /// * The passage contains the whole query as a phrase: confident.
+/// * Meaning: similarity at or above the model's calibrated floor.
 /// * Keywords: the passage must contain most of the query's meaningful words (all of them for one or two words; an
 ///   identifier counts as one word). The last word may be a prefix, so results appear while a word is typed.
-pub fn is_confident(profile: &QueryProfile, text: &str, kind: &str) -> bool {
+pub fn is_confident(profile: &QueryProfile, text: &str, kind: &str, similarity: Option<f64>) -> bool {
     if kind == "picture" {
-        return false; // a picture is confident only by its similarity (milestone 4)
+        return similarity.is_some_and(|s| s >= crate::embed::CONFIDENT_PICTURE_SIMILARITY);
     }
     let ws = words(text);
     if profile.identifier_only {
@@ -353,6 +356,9 @@ pub fn is_confident(profile: &QueryProfile, text: &str, kind: &str) -> bool {
             .any(|(number, forms)| has_identifier(&ws, forms, profile.typing == Some(number)));
     }
     if profile.words.len() >= 2 && contains(&ws, &profile.words) {
+        return true;
+    }
+    if similarity.is_some_and(|s| s >= crate::embed::CONFIDENT_SIMILARITY) {
         return true;
     }
     if profile.terms.is_empty() {
@@ -456,12 +462,12 @@ mod tests {
     #[test]
     fn confidence() {
         let p = QueryProfile::new("pilot schedule");
-        assert!(is_confident(&p, "harbour pilot schedule for the quay", "text"));
-        assert!(!is_confident(&p, "the pilot arrived late", "text"));
+        assert!(is_confident(&p, "harbour pilot schedule for the quay", "text", None));
+        assert!(!is_confident(&p, "the pilot arrived late", "text", None));
         let typing = QueryProfile::new("harbour sched");
-        assert!(is_confident(&typing, "harbour pilot schedule", "text"));
+        assert!(is_confident(&typing, "harbour pilot schedule", "text", None));
         let id = QueryProfile::new("INV-2026-04");
-        assert!(is_confident(&id, "Invoice number: INV-2026-04471", "text"));
+        assert!(is_confident(&id, "Invoice number: INV-2026-04471", "text", None));
     }
 
     #[test]

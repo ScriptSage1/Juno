@@ -5,9 +5,10 @@
 //!   written as Python writes them: the same rows, location JSON, search text (with its header line) and
 //!   "pending" layer rows for scanned PDF pages.
 //!
-//! Meaning vectors, OCR, picture vectors, PDF tables and the code layer are still the Python app's (milestones 4
-//! and 6): an index written here is one the Python app carries on from, and Python's next update finds nothing to
-//! re-read.
+//! * Layer 3, meaning: passages without a vector are embedded (with an embedder), as Python's _embed_missing does.
+//!
+//! OCR, picture vectors, PDF tables and the code layer are still the Python app's (milestone 6): an index written
+//! here is one the Python app carries on from, and Python's next update finds nothing to re-read or re-embed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::extract::{self, chunk_header, name_only, python_float, python_json, suffix, ExtractError, Passage};
+use crate::embed::{Embedder, SIGNATURE};
 use crate::settings::Settings;
 
 pub const SCHEMA: &str = "
@@ -41,7 +43,10 @@ CREATE TABLE IF NOT EXISTS media_cache(hash TEXT, layer TEXT, signature TEXT, pa
                                        PRIMARY KEY(hash, layer, signature));
 ";
 const SCHEMA_VERSION: &str = "3";
-const ENRICH_VERSION: &str = "header-v1";
+pub const ENRICH_VERSION: &str = "header-v1";
+const EMBED_PAGE: usize = 2000; // passages read from the database at a time while embedding
+/// Name passages of "only new files" folders' old files get no vector.
+const NOT_SKIPPED: &str = "s.path NOT IN (SELECT path FROM files WHERE status='skipped')";
 const OCR_VERSION: &str = "rapidocr-v1";
 const CACHE_DAYS: f64 = 180.0;
 const REREAD_FOR_ENRICH: &[&str] = &[".docx", ".pptx", ".xlsx", ".md", ".markdown", ".txt"];
@@ -63,10 +68,12 @@ pub struct Summary {
     pub removed: usize,
     pub indexed: usize,
     pub errors: usize,
+    pub embedded: usize,
     pub unsupported: usize,
     pub warnings: Vec<String>,
     pub seconds_to_names: Option<f64>,
     pub seconds_to_text: Option<f64>,
+    pub seconds_to_core: Option<f64>,
     pub seconds: f64,
     pub threads: usize,
 }
@@ -477,7 +484,7 @@ fn thread_budget() -> usize {
 }
 
 /// Brings the index in ``settings``' data folder up to date with its tracked folders (layers 1 and 2).
-pub fn update(settings: &Settings, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<Summary, String> {
+pub fn update(settings: &Settings, embedder: Option<&Embedder>, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<Summary, String> {
     if settings.contextual_chunks {
         return Err("AI passage contexts are on: this index is still updated by the Juno app".into());
     }
@@ -668,6 +675,11 @@ pub fn update(settings: &Settings, cancel: &AtomicBool, progress: &mut dyn FnMut
         }
     }
 
+    if let Some(embedder) = embedder.filter(|_| !cancel.load(Ordering::Relaxed)) {
+        summary.embedded += embed_missing(&mut con, embedder, cancel, progress, &mut summary.warnings)?;
+        summary.seconds_to_core = Some(round2(started.elapsed().as_secs_f64()));
+    }
+
     let tx = con.transaction().map_err(|e| e.to_string())?;
     set_meta(&tx, "last_indexed", &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
     if !cancel.load(Ordering::Relaxed) {
@@ -678,6 +690,78 @@ pub fn update(settings: &Settings, cancel: &AtomicBool, progress: &mut dyn FnMut
     summary.seconds = round2(started.elapsed().as_secs_f64());
     progress(Progress { phase: "done", done: 1, total: 1 });
     Ok(summary)
+}
+
+/// Embeds passages that have no vector yet, in batches; re-embeds everything after a model change (_embed_missing).
+/// A small job goes through the search server, a larger one to the index server, which exits a minute after.
+fn embed_missing(con: &mut Connection, embedder: &Embedder, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress), warnings: &mut Vec<String>) -> Result<usize, String> {
+    let signature = crate::index::vector_signature(SIGNATURE);
+    let meta = read_meta(con)?;
+    if meta.get("embed_signature") != Some(&signature) {
+        let tx = con.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM vectors", []).map_err(|e| e.to_string())?;
+        set_meta(&tx, "embed_signature", &signature)?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    // what keyword search sees too: the passage with its header
+    let missing = format!(
+        "FROM segments s JOIN fts f ON f.rowid = s.id LEFT JOIN vectors v ON v.segment_id=s.id WHERE v.segment_id IS NULL AND {NOT_SKIPPED}"
+    );
+    let total: usize = con.query_row(&format!("SELECT count(*) {missing}"), [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())? as usize;
+    if total == 0 {
+        return Ok(0);
+    }
+    let role = embedder.runtime.role_for_job(total);
+    let size = if role == "search" { embedder.runtime.small_job().1 } else { embedder.batch };
+    let (mut done, mut last) = (0usize, -1i64);
+    let mut page: std::collections::VecDeque<(i64, String, String)> = Default::default();
+    let sql = format!("SELECT s.id, s.path, f.text {missing} AND s.id > ?1 ORDER BY s.id LIMIT ?2");
+    let result = loop {
+        if cancel.load(Ordering::Relaxed) {
+            break Ok(());
+        }
+        if page.is_empty() {
+            let rows: Vec<(i64, String, String)> = con
+                .prepare_cached(&sql)
+                .and_then(|mut st| {
+                    st.query_map(params![last, size.max(EMBED_PAGE) as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default())))?
+                        .collect()
+                })
+                .map_err(|e: rusqlite::Error| e.to_string())?;
+            let Some(end) = rows.last() else { break Ok(()) };
+            last = end.0;
+            page.extend(rows);
+        }
+        let batch: Vec<(i64, String, String)> = page.drain(..size.min(page.len())).collect();
+        progress(Progress { phase: "embedding", done, total });
+        let titles: Vec<String> =
+            batch.iter().map(|(_, p, _)| Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        let texts: Vec<String> = batch.iter().map(|(_, _, t)| t.clone()).collect();
+        let vectors = match embedder.embed_documents(role, &texts, &titles) {
+            Ok(v) => v,
+            Err(error) => {
+                warnings.push(format!("Search by meaning paused: {error}"));
+                break Ok(());
+            }
+        };
+        let tx = con.transaction().map_err(|e| e.to_string())?;
+        for ((id, _, _), vector) in batch.iter().zip(&vectors) {
+            // stored as Python stores it: float32, at unit length in float32
+            let mut values: Vec<f32> = vector.iter().map(|x| *x as f32).collect();
+            let norm = values.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
+            values.iter_mut().for_each(|x| *x /= norm);
+            let blob: Vec<u8> = values.iter().flat_map(|x| x.to_le_bytes()).collect();
+            tx.prepare_cached("INSERT OR REPLACE INTO vectors VALUES(?1,?2,?3)")
+                .and_then(|mut st| st.execute(params![id, values.len() as i64, blob]))
+                .map_err(|e| e.to_string())?;
+        }
+        touch_vectors(&tx)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        done += batch.len();
+    };
+    progress(Progress { phase: "embedding", done, total });
+    embedder.runtime.release("index", Duration::from_secs(crate::runtime::LINGER_SECONDS));
+    result.map(|_: ()| done)
 }
 
 #[cfg(test)]

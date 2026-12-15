@@ -1,10 +1,12 @@
 //! Juno's core: the index file shared with the Python app, and search over it.
 //! See docs/RUST_REWRITE.md for the plan; each module names the Python code it ports.
 
+pub mod embed;
 pub mod extract;
 pub mod index;
 pub mod indexer;
 pub mod pdf;
+pub mod runtime;
 pub mod location;
 pub mod settings;
 pub mod text;

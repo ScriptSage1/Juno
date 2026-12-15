@@ -48,8 +48,20 @@ Each milestone ends with a parity check against the Python app on the benchmark 
    passages). Speed on mcp_scale (2,670 files, warm disk cache, median of 3): first index 1.6 s against 8.8 s;
    a check with nothing changed 0.12 s for both (the folder walk).
    Still to come: the folder watcher (milestone 6, with the tray app's background work).
-4. **Meaning search.** llama.cpp embedding server start/stop (`juno/runtime.py`), vectors, the semantic list and
-   hybrid fusion, picture vectors.
+4. **Meaning search (done).** `juno-core::runtime` ports `juno/runtime.py` for the search and index roles: the
+   same server records, lock files and job objects, so either app uses a server the other started; the same
+   arguments, CPU/GPU choice, graphics card check (its verdicts shared in run\gpu_check.json), restart after a
+   crash and the index server's one-minute linger. `juno-core::embed` is EmbeddingGemma's prompts and batching
+   (`ai.Embedder`), search gains the meaning list, the vector matrix, reciprocal-rank fusion with it, the picture
+   lift and the meaning floors, and indexing embeds passages without a vector. The panel shows keyword matches at
+   once and adds meaning matches when the query's vector arrives (the search server starts with the app), instead
+   of making every search wait for the server as the Python panel does.
+   Parity: `rust/parity/meaning_parity.py` indexes a folder with both apps (vectors on the CPU) and compares every
+   vector, then runs both apps' hybrid search on the same index through one search server (Rust must find Python's
+   through its record). corpus_medium: 726 vectors alike (lowest cosine 0.999999), 326 queries identical (308 with
+   meaning matches). Run on this PC with DigUp's build of EmbeddingGemma 2 standing in for Juno's (JUNO_EMBED_MODEL,
+   development only), the engine from JUNO_LLAMA_DIR.
+   Still to come: picture vectors and the picture projector (milestone 6), retrieval for answers (milestone 5).
 5. **Ask Juno.** Providers (local server, Claude and ChatGPT subscriptions, API keys), retrieval (`juno/rag.py`),
    answer proof (`juno/proof.py`), streaming, chats store (same JSON files).
 6. **Everything else.** Settings pages, first-run setup, model downloads, MCP server, code search, OCR and picture

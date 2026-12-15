@@ -41,7 +41,7 @@ def python_update(home):
 
 def rust_update(home):
     started = time.perf_counter()
-    out = subprocess.run([str(EXE), 'index', '--quiet', '--home', str(home)], capture_output=True, text=True, encoding='utf-8')
+    out = subprocess.run([str(EXE), 'index', '--quiet', '--keyword', '--home', str(home)], capture_output=True, text=True, encoding='utf-8')
     seconds = time.perf_counter() - started
     if out.returncode:
         sys.exit(f'juno-rs index failed:\n{out.stderr}')

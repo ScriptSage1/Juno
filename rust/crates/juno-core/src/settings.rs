@@ -35,6 +35,19 @@ pub struct Settings {
     pub contextual_chunks: bool,
     /// Folders tracked as "only new files from now on": folder → epoch seconds.
     pub folder_since: Vec<(String, f64)>,
+    /// Search by meaning (the EmbeddingGemma vectors) is on.
+    pub embed_enabled: bool,
+    /// The indexing device: 'auto' (the GPU once its check passed) | 'cpu'.
+    pub embed_device: String,
+    /// Search runs on the CPU unless this is on.
+    pub search_on_gpu: bool,
+    pub embed_batch: usize,
+    pub keep_alive_minutes: u64,
+    /// CPU threads indexing may use; 0 = all but two.
+    pub index_threads: usize,
+    /// The share of memory Juno plans to stay within; None (the default off the Mac): no limit.
+    pub memory_limit_percent: Option<u64>,
+    pub picture_search: bool,
 }
 
 impl Settings {
@@ -50,6 +63,15 @@ impl Settings {
             .and_then(Value::as_array)
             .map(|items| items.iter().filter_map(Value::as_str).map(PathBuf::from).collect())
             .unwrap_or_default();
+        let flag = |key: &str, default: bool| raw.get(key).and_then(Value::as_bool).unwrap_or(default);
+        // int(value) in Python: a number, or a string of one
+        let whole = |key: &str| -> Option<i64> {
+            match raw.get(key)? {
+                Value::Number(n) => n.as_f64().map(|f| f as i64),
+                Value::String(s) => s.trim().parse().ok(),
+                _ => None,
+            }
+        };
         let text = |key: &str, default: &str| raw.get(key).and_then(Value::as_str).unwrap_or(default).to_string();
         Settings {
             home: home.to_path_buf(),
@@ -63,6 +85,15 @@ impl Settings {
                 .and_then(Value::as_object)
                 .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect())
                 .unwrap_or_default(),
+            embed_enabled: flag("embed_enabled", true),
+            embed_device: text("embed_device", "auto"),
+            search_on_gpu: flag("search_on_gpu", false),
+            embed_batch: whole("embed_batch").filter(|n| *n > 0).unwrap_or(16) as usize,
+            keep_alive_minutes: whole("keep_alive_minutes").unwrap_or(5) as u64,
+            index_threads: whole("index_threads").unwrap_or(0).max(0) as usize,
+            memory_limit_percent: whole("memory_limit_percent").filter(|n| *n > 0).map(|n| n as u64)
+                .or(if cfg!(target_os = "macos") { Some(25) } else { None }),
+            picture_search: flag("picture_search", true),
         }
     }
 

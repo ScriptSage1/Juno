@@ -84,7 +84,7 @@ def main():
         listing = home / 'queries.txt'
         listing.write_text('\n'.join(queries) + '\n', encoding='utf-8')
         started = time.perf_counter()
-        out = subprocess.run([str(EXE), 'batch', str(listing), '--weak', '--home', str(home)], capture_output=True, text=True,
+        out = subprocess.run([str(EXE), 'batch', str(listing), '--weak', '--keyword', '--home', str(home)], capture_output=True, text=True,
                              encoding='utf-8', check=True).stdout.splitlines()
         rust_ms = (time.perf_counter() - started) * 1000 / len(queries)
         theirs = [json.loads(line) for line in out]
