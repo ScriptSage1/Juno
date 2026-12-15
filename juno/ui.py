@@ -139,9 +139,17 @@ def layers_notice(layers):
     return ''
 
 
+_MARKUP = re.compile(r'(?:(?<=\s)|^)#{1,6}\s+|\*\*|__|`+|(?:\s*\|\s*)+(?=\S)')  # Markdown headings, bold, code, table pipes
+
+
 def result_subtitle(result):
-    """A result row's second line: where it sits, then the matching text (picture hits have none)."""
-    return ' — '.join(part for part in (result.get('location'), (result.get('snippet') or '').strip()) if part)
+    """A result row's second line: where it sits, then the matching text (picture hits have none). Line and paragraph
+    numbers are left to the preview (they crowd out the text you are scanning for), and Markdown marks are dropped."""
+    location = result.get('location') or ''
+    if location.startswith(('line ', 'lines ', 'paragraph ', 'paragraphs ')):
+        location = ''
+    snippet = ' '.join(_MARKUP.sub(lambda m: ' · ' if '|' in m.group() else ' ', result.get('snippet') or '').split())
+    return ' — '.join(part for part in (location, snippet.strip(' ·')) if part)
 GROUPS = [('PDF Documents', {'pdf'}), ('Presentations', {'pptx'}), ('Spreadsheets', {'xlsx', 'csv'}),
           ('Images', {s.lstrip('.') for s in IMAGE_SUFFIXES}), ('Videos', {s.lstrip('.') for s in VIDEO_SUFFIXES})]
 
@@ -727,8 +735,10 @@ class ResultList(QWidget):
             p.setFont(title_font)
             p.setPen(text)
             right = value.get('right', '')
-            if right:  # the folder: at most a third of the row, shortened from the left so its nearest folder stays
-                right = QFontMetrics(sub_font).elidedText(right, Qt.ElideLeft, int((width - 72) / 3))
+            if right:  # the folder: only the room the name leaves (at most a third), shortened from the left so its
+                # nearest folder stays; the file name is what you scan for, so it is never cut for the folder's sake
+                room = min(int((width - 72) / 3), int(width - 72 - QFontMetrics(title_font).horizontalAdvance(value['title']) - 18))
+                right = _fit_folder(right, QFontMetrics(sub_font), room) if room >= 48 else ''
             right_w = QFontMetrics(sub_font).horizontalAdvance(right) + 18 if right else 0
             p.drawText(QRectF(58, y + offset + 5, width - 72 - right_w, 20), Qt.AlignLeft | Qt.AlignVCenter,
                        QFontMetrics(title_font).elidedText(value['title'], Qt.ElideMiddle, int(width - 72 - right_w)))
@@ -739,6 +749,20 @@ class ResultList(QWidget):
             if right:
                 p.drawText(QRectF(width - right_w - 14, y + offset + 5, right_w, 20), Qt.AlignRight | Qt.AlignVCenter, right)
         p.setOpacity(1)
+
+
+def _fit_folder(folder, metrics, room):
+    """``folder`` ('a › b › c') in ``room`` pixels: whole folder names from the nearest one up, '… › ' in front of what
+    is left out; a single name too long for the room is shortened from its start. '' when nothing useful fits."""
+    if metrics.horizontalAdvance(folder) <= room:
+        return folder
+    parts = folder.split(' › ')
+    for start in range(1, len(parts)):
+        text = '… › ' + ' › '.join(parts[start:])
+        if metrics.horizontalAdvance(text) <= room:
+            return text
+    text = metrics.elidedText(parts[-1], Qt.ElideLeft, room)
+    return '' if text in ('', '…') else text
 
 
 def _mix(a, b, t):
