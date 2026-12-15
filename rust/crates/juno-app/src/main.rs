@@ -6,9 +6,13 @@
 //!   juno [--home DIR] [--hidden]            run (the panel opens at once unless --hidden)
 //!   juno --snapshot DIR [--home DIR]        draw each state in both themes to PNG files, then quit
 //!   juno --measure FILE [--home DIR]        write start-up timings to FILE, then quit after a few seconds
+//!
+//! Tab switches the panel between search and Ask Juno (ask.rs).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 slint::include_modules!();
+
+mod ask;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -382,6 +386,9 @@ fn show_excerpt(ui: &Panel, generation: u64, text: Result<Excerpt, String>) {
 }
 
 fn edited(ui: &Panel, text: &str) {
+    if ui.get_asking() {
+        return;
+    }
     let generation = STATE.with_borrow_mut(|s| {
         s.generation += 1;
         s.generation
@@ -417,6 +424,36 @@ fn expand(ui: &Panel, tall: bool) {
             }
         });
     }
+}
+
+fn hint(key: &str, symbol: bool, label: &str) -> Hint {
+    Hint { key: key.into(), symbol, label: label.into() }
+}
+
+/// Search ⇄ Ask Juno. Each mode keeps what was typed in the bar.
+fn switch_mode(ui: &Panel, asking: bool) {
+    if ui.get_asking() == asking {
+        return;
+    }
+    let typed = ui.get_query().to_string();
+    let restore = ask::ASK.with_borrow_mut(|a| a.as_mut().map(|a| std::mem::replace(&mut a.other_text, typed))).unwrap_or_default();
+    ui.set_asking(asking);
+    ui.set_query(restore.clone().into());
+    let hints = if asking {
+        vec![hint("↵", true, "Ask"), hint("⇥", true, "Search"), hint("Ctrl+N", false, "New chat"), hint("Esc", false, "Close")]
+    } else {
+        vec![hint("↵", true, "Open"), hint("⇥", true, "Ask Juno"), hint("Esc", false, "Close")]
+    };
+    ui.set_hints(ModelRc::new(VecModel::from(hints)));
+    if asking {
+        expand(ui, true);
+    } else {
+        edited(ui, &restore);
+        if restore.trim().is_empty() {
+            expand(ui, false);
+        }
+    }
+    ui.invoke_focus_search();
 }
 
 fn with_window<T>(ui: &Panel, f: impl FnOnce(&winit::window::Window) -> T) -> Option<T> {
@@ -591,23 +628,43 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
         ("light", "3_words", "invoice total due"),
         ("light", "4_none", "bankers algorithm"),
     ];
+    let steps: Vec<(&str, &str, &str)> =
+        steps.into_iter().flat_map(|step| match step.1 {
+            "4_none" => vec![step, (step.0, "5_ask", ""), (step.0, "6_answer", "")],
+            _ => vec![step],
+        }).collect();
     let at = Rc::new(Cell::new(0usize));
     let timer = Rc::new(Timer::default());
     let weak = ui.as_weak();
     let keep = timer.clone();
     let prepare = move |ui: &Panel, step: usize| {
-        let (theme, _, query) = steps[step];
+        let (theme, name, query) = steps[step];
         ui.global::<Theme>().set_choice(theme.into());
-        ui.set_query(query.into());
-        edited(ui, query);
+        switch_mode(ui, name.contains("ask") || name.contains("answer"));
+        // JUNO_SNAPSHOT_ASK (development): a real answer from the chat model in dark, the saved chat reopened in light
+        let live = std::env::var("JUNO_SNAPSHOT_ASK").ok().filter(|q| !q.is_empty());
+        match (name, &live) {
+            ("6_answer", Some(question)) if theme == "dark" => ask::submit(ui, question),
+            ("6_answer", Some(_)) => ask::open_saved(ui),
+            ("6_answer", None) => ask::demo(ui),
+            ("5_ask", Some(_)) => ask::new_chat(ui),
+            _ => ask::clear_demo(ui),
+        }
+        if !ui.get_asking() {
+            ui.set_query(query.into());
+            edited(ui, query);
+        }
     };
     let steps_named: Vec<(String, String)> =
-        ["dark", "light"].iter().flat_map(|t| ["1_empty", "2_results", "3_words", "4_none"].map(|n| (t.to_string(), n.to_string()))).collect();
+        ["dark", "light"].iter().flat_map(|t| ["1_empty", "2_results", "3_words", "4_none", "5_ask", "6_answer"].map(|n| (t.to_string(), n.to_string()))).collect();
     prepare(ui, 0);
     timer.start(TimerMode::Repeated, Duration::from_millis(600), move || {
         let _ = &keep;
         let Some(ui) = weak.upgrade() else { return };
         let step = at.get();
+        if ui.get_busy() {
+            return; // an answer is still on its way
+        }
         if let Ok(shot) = ui.window().take_snapshot() {
             let (theme, name) = &steps_named[step];
             let (w, h) = (shot.width(), shot.height());
@@ -663,7 +720,8 @@ fn main() {
     let (jobs, inbox) = mpsc::channel();
     STATE.with_borrow_mut(|s| s.jobs = Some(jobs.clone()));
     // Meaning search, unless it is off, its engine or model is missing, or this is a snapshot or a measurement.
-    let embedder = Embedder::from_settings(&settings, Runtime::new(&settings)).filter(|e| e.available().is_none());
+    let runtime = Runtime::new(&settings);
+    let embedder = Embedder::from_settings(&settings, runtime.clone()).filter(|e| e.available().is_none());
     let meaning = embedder.filter(|_| snapshot.is_none() && measure.is_none()).map(|embedder| {
         let (queries, waiting) = mpsc::channel();
         std::thread::Builder::new().name("meaning".into()).spawn(move || meaning_thread(embedder, waiting, jobs)).expect("meaning thread");
@@ -675,6 +733,56 @@ fn main() {
         std::thread::Builder::new().name("search".into()).spawn(move || worker(settings, inbox, meaning, weak)).expect("search thread");
     }
 
+    ask::setup(&ui, &settings, runtime.clone());
+    ui.on_switch_mode({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                switch_mode(&ui, !ui.get_asking());
+            }
+        }
+    });
+    ui.on_submit({
+        let weak = ui.as_weak();
+        move |question| {
+            if let Some(ui) = weak.upgrade() {
+                ask::submit(&ui, &question);
+                ui.invoke_focus_search();
+            }
+        }
+    });
+    ui.on_stop(ask::stop);
+    ui.on_new_chat({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ask::new_chat(&ui);
+                ui.invoke_focus_search();
+            }
+        }
+    });
+    ui.on_toggle_history({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ask::toggle_history(&ui);
+            }
+        }
+    });
+    ui.on_open_chat({
+        let weak = ui.as_weak();
+        move |id| {
+            if let Some(ui) = weak.upgrade() {
+                ask::open_chat(&ui, &id);
+                ui.invoke_focus_search();
+            }
+        }
+    });
+    ui.on_open_source(move |turn, source| {
+        if let Some(path) = ask::source_path(turn, source) {
+            open_file(&path);
+        }
+    });
     ui.on_edited({
         let weak = ui.as_weak();
         move |text| {
@@ -756,6 +864,7 @@ fn main() {
         show_panel(&ui);
         snapshots(&ui, folder);
         slint::run_event_loop_until_quit().expect("event loop");
+        runtime.stop_all(); // the servers this process started
         return;
     }
 
@@ -815,6 +924,7 @@ fn main() {
             let _ = slint::quit_event_loop();
         });
         slint::run_event_loop_until_quit().expect("event loop");
+        runtime.stop_all(); // the servers this process started
         return;
     }
 
@@ -869,4 +979,5 @@ fn main() {
         show_panel(&ui);
     }
     slint::run_event_loop_until_quit().expect("event loop");
+        runtime.stop_all(); // the servers this process started
 }

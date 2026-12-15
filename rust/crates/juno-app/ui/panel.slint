@@ -32,6 +32,34 @@ export struct Preview {
     badge-color: color,
 }
 
+// One file an answer cites: its number in the answer, name and place.
+export struct SourceChip {
+    number: int,
+    title: string,
+    place: string,
+    badge: string,
+    badge-color: color,
+}
+
+// One exchange in Ask Juno: the question, the answer as it streams, and the files it cites.
+export struct TurnData {
+    question: string,
+    scope: string,       // "Only from report.pdf"
+    status: string,      // "Searching your files…" while the answer is on its way
+    answer: string,
+    error: string,
+    note: string,        // what the answer check could not confirm
+    sources: [SourceChip],
+}
+
+// A line of chat history: a day's heading or a chat.
+export struct ChatRow {
+    header: bool,
+    title: string,
+    id: string,
+    current: bool,
+}
+
 export global Theme {
     in-out property <string> choice: "system"; // settings.json 'theme': system | dark | light
     out property <bool> dark: choice == "dark" || (choice != "light" && Palette.color-scheme != ColorScheme.light);
@@ -90,6 +118,114 @@ component Badge inherits Rectangle {
         color: #ffffff;
         font-size: size * 0.26;
         font-weight: 800;
+    }
+}
+
+component Sparkle inherits Path {
+    // Ask Juno's mark: a four-pointed star, in a 24×24 box
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: "M12 1.5 C12.9 7.6 16.4 11.1 22.5 12 C16.4 12.9 12.9 16.4 12 22.5 C11.1 16.4 7.6 12.9 1.5 12 C7.6 11.1 11.1 7.6 12 1.5 Z";
+    fill: Theme.accent;
+}
+
+component SourceRow inherits Rectangle {
+    in property <SourceChip> data;
+    callback clicked();
+    height: 30px;
+    border-radius: 8px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: 90ms; }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 9px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: Theme.fill;
+                Text { text: data.number; color: Theme.secondary; font-size: 10.5px; font-weight: 700; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Badge { size: 22px; label: data.badge; tint: data.badge-color; }
+        }
+        Text {
+            text: data.title;
+            color: Theme.text;
+            font-size: 12.5px;
+            vertical-alignment: center;
+            overflow: elide;
+            max-width: 330px;
+        }
+        Text {
+            text: data.place;
+            color: Theme.tertiary;
+            font-size: 11.5px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component TurnView inherits VerticalLayout {
+    in property <TurnData> data;
+    callback open-source(int);
+    alignment: start;
+    spacing: 8px;
+    padding-bottom: 18px;
+    HorizontalLayout {
+        // the question, in a bubble on the right
+        alignment: end;
+        Rectangle {
+            // short questions stay on one line; long ones wrap at 430px
+            width: min(430px, measure.preferred-width + 28px);
+            height: question.preferred-height + 16px;
+            border-radius: 15px;
+            background: Theme.selection;
+            measure := Text { text: data.question; font-size: 13.5px; visible: false; }
+            question := Text {
+                x: 14px;
+                y: 8px;
+                width: parent.width - 28px;
+                text: data.question;
+                color: Theme.text;
+                font-size: 13.5px;
+                wrap: word-wrap;
+            }
+        }
+    }
+    if data.scope != "": Text {
+        text: data.scope;
+        color: Theme.tertiary;
+        font-size: 11px;
+        horizontal-alignment: right;
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            Sparkle { width: 15px; height: 15px; }
+        }
+        VerticalLayout {
+            alignment: start;
+            spacing: 7px;
+            if data.status != "": Text { text: data.status; color: Theme.tertiary; font-size: 12.5px; }
+            if data.answer != "": Text { text: data.answer; color: Theme.text; font-size: 13.5px; wrap: word-wrap; }
+            if data.error != "": Text { text: data.error; color: Theme.accent; font-size: 13px; wrap: word-wrap; }
+            if data.note != "": Text { text: data.note; color: Theme.tertiary; font-size: 11.5px; wrap: word-wrap; }
+            for source[i] in data.sources: SourceRow {
+                data: source;
+                clicked => { root.open-source(i); }
+            }
+        }
     }
 }
 
@@ -208,6 +344,23 @@ export component Panel inherits Window {
     in property <string> message-action;  // its button ("Show 3 weaker matches"); empty: none
     in-out property <string> query <=> input.text;
 
+    // ---- Ask Juno
+    in property <bool> asking;            // the panel is in Ask mode (Tab switches)
+    in property <[TurnData]> turns;
+    in property <bool> busy;              // an answer is on its way (the button reads Stop)
+    in property <string> chat-title: "New chat";
+    in property <string> ask-status;      // footer left in Ask mode: the chat model
+    in property <bool> ask-ready;         // a chat model is chosen (the footer's dot is green)
+    in property <bool> history-open;
+    in property <[ChatRow]> chat-rows;
+    callback switch-mode();
+    callback submit(string);
+    callback stop();
+    callback new-chat();
+    callback toggle-history();
+    callback open-chat(string);
+    callback open-source(int, int);       // turn, source
+
     callback edited(string);
     callback move(int);                   // −1 up, +1 down, ±8 page
     callback select(int);
@@ -247,6 +400,10 @@ export component Panel inherits Window {
         list.content-y = 0;
     }
 
+    public function scroll-thread-bottom() {
+        thread.content-y = min(0px, thread.height - thread.content-height);
+    }
+
     panel := Rectangle {
         x: margin;
         y: margin - (1 - shown) * 14px;
@@ -269,6 +426,14 @@ export component Panel inherits Window {
             width: 20px;
             height: 20px;
             stroke: Theme.secondary;
+            visible: !asking;
+        }
+        Sparkle {
+            x: 24px;
+            y: (bar-height - self.height) / 2;
+            width: 20px;
+            height: 20px;
+            visible: asking;
         }
         keys := FocusScope {
             x: 58px;
@@ -276,6 +441,14 @@ export component Panel inherits Window {
             width: parent.width - 58px - 24px;
             height: bar-height;
             capture-key-pressed(event) => {
+                if event.text == Key.Tab || event.text == Key.Backtab { root.switch-mode(); return accept; }
+                if asking {
+                    if event.text == Key.Return { root.submit(input.text); return accept; }
+                    if event.text == Key.Escape { root.escape(); return accept; }
+                    if event.modifiers.control && (event.text == "n" || event.text == "N") { root.new-chat(); return accept; }
+                    if event.modifiers.control && (event.text == "h" || event.text == "H") { root.toggle-history(); return accept; }
+                    return reject;
+                }
                 if event.text == Key.UpArrow { root.move(-1); return accept; }
                 if event.text == Key.DownArrow { root.move(1); return accept; }
                 if event.text == Key.PageUp { root.move(-8); return accept; }
@@ -303,7 +476,7 @@ export component Panel inherits Window {
             Text {
                 x: 0;
                 y: input.y;
-                text: "Search your files";
+                text: asking ? "Ask anything about your files" : "Search your files";
                 font-family: "Segoe UI Variable Display";
                 font-size: 22.5px;
                 color: Theme.tertiary;
@@ -332,7 +505,7 @@ export component Panel inherits Window {
                 width: 352px;
                 height: parent.height - 8px;
                 content-height: rows-height + 8px;
-                visible: message == "";
+                visible: message == "" && !asking;
                 for row in rows: ResultRow {
                     y: row.top;
                     width: list.width;
@@ -348,7 +521,7 @@ export component Panel inherits Window {
                 width: 4px;
                 border-radius: 2px;
                 background: Theme.fill-strong;
-                visible: message == "" && list.content-height > list.height;
+                visible: message == "" && !asking && list.content-height > list.height;
                 height: max(24px, list.height * list.height / max(1px, list.content-height));
                 y: list.y + (list.height - self.height) * (-list.content-y / max(1px, list.content-height - list.height));
             }
@@ -359,7 +532,7 @@ export component Panel inherits Window {
                 y: 18px;
                 width: parent.width - self.x - 20px;
                 height: parent.height - 18px - 8px;
-                visible: message == "" && preview.shown;
+                visible: message == "" && !asking && preview.shown;
                 Badge {
                     x: 8px;
                     y: 2px;
@@ -420,7 +593,7 @@ export component Panel inherits Window {
             }
 
             // ---- an empty state
-            if message != "": VerticalLayout {
+            if message != "" && !asking: VerticalLayout {
                 alignment: center;
                 spacing: 10px;
                 padding-bottom: 30px;
@@ -442,6 +615,140 @@ export component Panel inherits Window {
             }
         }
 
+        // ---- Ask Juno: the chat, or what to ask when it is empty
+        ask := Rectangle {
+            y: bar-height + 1px;
+            height: full-height - bar-height - 1px - 34px;
+            visible: asking && panel-height > bar-height + 4px;
+            HorizontalLayout {
+                // the chat's bar: history, title, new chat
+                y: 8px;
+                height: 32px;
+                padding-left: 14px;
+                padding-right: 18px;
+                spacing: 8px;
+                Rectangle {
+                    width: 30px;
+                    border-radius: 8px;
+                    background: history-open ? Theme.fill : history-touch.has-hover ? Theme.hover : transparent;
+                    Path {
+                        // a sidebar
+                        width: 16px;
+                        height: 16px;
+                        viewbox-width: 16;
+                        viewbox-height: 16;
+                        commands: "M2.5 3 h11 a1 1 0 0 1 1 1 v8 a1 1 0 0 1 -1 1 h-11 a1 1 0 0 1 -1 -1 v-8 a1 1 0 0 1 1 -1 Z M6 3 v10";
+                        fill: transparent;
+                        stroke: Theme.secondary;
+                        stroke-width: 1.4px;
+                    }
+                    history-touch := TouchArea { clicked => { root.toggle-history(); } }
+                }
+                Text {
+                    text: chat-title;
+                    color: Theme.secondary;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if busy: PillButton { label: "Stop"; clicked => { root.stop(); } }
+                PillButton { label: "New chat"; clicked => { root.new-chat(); } }
+            }
+            thread := Flickable {
+                x: 0;
+                y: 48px;
+                width: parent.width;
+                height: parent.height - 48px;
+                visible: turns.length > 0;
+                VerticalLayout {
+                    padding-left: 30px;
+                    padding-right: 30px;
+                    padding-top: 6px;
+                    x: 0;
+                    y: 0;
+                    width: thread.width;
+                    height: self.preferred-height;
+                    alignment: start;
+                    for turn[i] in turns: TurnView {
+                        data: turn;
+                        open-source(j) => { root.open-source(i, j); }
+                    }
+                }
+            }
+            if turns.length == 0: VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                padding-bottom: 20px;
+                HorizontalLayout {
+                    alignment: center;
+                    Sparkle { width: 34px; height: 34px; }
+                }
+                Text {
+                    text: "Ask Juno";
+                    color: Theme.text;
+                    font-family: "Segoe UI Variable Display";
+                    font-size: 20px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Answers from your files, with the sources to check them.";
+                    color: Theme.secondary;
+                    font-size: 12.5px;
+                    horizontal-alignment: center;
+                }
+                for idea in ["Summarize the most important points in my files", "Which documents mention costs or budgets?", "What did I save about travel?"]: HorizontalLayout {
+                    alignment: center;
+                    PillButton { label: idea; clicked => { root.submit(idea); } }
+                }
+            }
+            if history-open: Rectangle {
+                // saved chats, by day
+                x: 10px;
+                y: 46px;
+                width: 260px;
+                height: parent.height - 52px;
+                border-radius: 12px;
+                background: Theme.body-dark;
+                border-width: 1px;
+                border-color: Theme.separator;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: Theme.shadow;
+                clip: true;
+                if chat-rows.length == 0: Text {
+                    text: "No saved chats yet";
+                    color: Theme.tertiary;
+                    font-size: 12px;
+                }
+                Flickable {
+                    VerticalLayout {
+                        padding: 8px;
+                        alignment: start;
+                        for row in chat-rows: Rectangle {
+                            height: row.header ? 26px : 30px;
+                            border-radius: 7px;
+                            background: row.current ? Theme.selection : chat-touch.has-hover && !row.header ? Theme.hover : transparent;
+                            Text {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                y: row.header ? parent.height - self.height - 3px : (parent.height - self.height) / 2;
+                                text: row.title;
+                                color: row.header ? Theme.tertiary : Theme.text;
+                                font-size: row.header ? 10.5px : 12.5px;
+                                font-weight: row.header ? 700 : 400;
+                                overflow: elide;
+                            }
+                            chat-touch := TouchArea {
+                                enabled: !row.header;
+                                clicked => { root.open-chat(row.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // ---- the footer
         footer := Rectangle {
             y: full-height - 34px;
@@ -453,13 +760,13 @@ export component Panel inherits Window {
                 width: 6px;
                 height: 6px;
                 border-radius: 3px;
-                background: Theme.green;
-                visible: status != "";
+                background: asking && !ask-ready ? Theme.tertiary : Theme.green;
+                visible: (asking ? ask-status : status) != "";
             }
             Text {
                 x: 34px;
                 y: (parent.height - self.height) / 2;
-                text: status;
+                text: asking ? ask-status : status;
                 color: Theme.secondary;
                 font-size: 11.5px;
             }

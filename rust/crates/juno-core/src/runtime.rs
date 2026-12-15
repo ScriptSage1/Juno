@@ -3,8 +3,10 @@
 //!   search  the text model, 1 slot; on the CPU unless settings' search_on_gpu. Queries and small indexing jobs.
 //!   index   the text model; on the GPU once the graphics check passed, else the CPU. Larger indexing jobs.
 //!
-//! (The answer role joins with Ask in milestone 5; pictures, and the index server's picture projector, stay with the
-//! Python app until milestone 6.)
+//!   answer  gemma3:4b for Ask Juno (text only): started on the first question, stopped keep_alive_minutes after the
+//!           last answer. Device from settings' device; no vector check, but a failed GPU verdict is respected.
+//!
+//! (Pictures, and the index server's picture projector, stay with the Python app until milestone 6.)
 //!
 //! Servers are shared with the Python app and every other Juno process exactly as Python shares them: the starter
 //! writes JUNO_HOME\run\<role>.json once /health answers; anyone else checks that record's process and /health and
@@ -60,6 +62,16 @@ pub const EMBED_TEXT: ModelFile = ModelFile {
     sha256: "111e84992a0406bacb70d11dddd8874001c783cc56b82c462ec82a2f5b8d08b1",
 };
 
+/// The answer model on this PC (models.FILES['answer']).
+pub const ANSWER: ModelFile = ModelFile {
+    folder: "gemma3-4b",
+    name: "gemma3-4b-q4_k_m.gguf",
+    size: 2_499_012_288,
+    sha256: "f06e91e18fc74295d0c781bf91622508c75655e2c18ed869d52447ffe1e667e1",
+};
+const ANSWER_NEED_MIB: u64 = 3900; // gemma3:4b: at most 3.8 GB measured
+pub const ANSWER_CONTEXT: i64 = 10240;
+
 /// The reference vectors the graphics check compares with (shipped with the Python app; moves at switch-over).
 const REFERENCE: &str = include_str!("../../../../juno/data/gpu_reference.json");
 
@@ -97,7 +109,7 @@ fn folder(home: &Path, name: &str) -> PathBuf {
     path
 }
 
-fn hidden(command: &mut Command) -> &mut Command {
+pub(crate) fn hidden(command: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -171,7 +183,18 @@ pub fn find_model(home: &Path) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("JUNO_EMBED_MODEL").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(path);
     }
-    let file = &EMBED_TEXT;
+    find_file(home, &EMBED_TEXT)
+}
+
+/// The answer model's file (JUNO_ANSWER_MODEL, development only, names one used as it is).
+pub fn find_answer_model(home: &Path) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("JUNO_ANSWER_MODEL").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    find_file(home, &ANSWER)
+}
+
+fn find_file(home: &Path, file: &ModelFile) -> Option<PathBuf> {
     for path in [home.join("models").join(file.folder).join(file.name), install_dir().join("models").join(file.folder).join(file.name)] {
         if std::fs::metadata(&path).is_ok_and(|m| m.len() == file.size) {
             return Some(path);
@@ -185,6 +208,17 @@ pub fn find_model(home: &Path) -> Option<PathBuf> {
         }
     }
     ollama_blob_dirs().into_iter().map(|d| d.join(format!("sha256-{}", file.sha256))).find(|blob| verified(blob, file, home))
+}
+
+/// Why answers on this PC cannot run now, or None.
+pub fn missing_answer(home: &Path) -> Option<String> {
+    if program_dir(home).is_none() {
+        return Some("The search engine (llama.cpp) is not installed".into());
+    }
+    if find_answer_model(home).is_none() {
+        return Some("The answer model (gemma3:4b) is not downloaded".into());
+    }
+    None
 }
 
 /// Why search by meaning cannot run now, or None.
@@ -489,7 +523,7 @@ impl Server {
                     let pid = child.id();
                     let record = json!({
                         "role": role, "pid": pid, "created": process_created(pid), "port": port, "key": key, "build": BUILD,
-                        "model_hash": EMBED_TEXT.sha256, "device": device, "mmproj": false, "marker": null,
+                        "model_hash": if role == "answer" { ANSWER.sha256 } else { EMBED_TEXT.sha256 }, "device": device, "mmproj": false, "marker": null,
                         "owner": std::process::id(), "started_at": now(),
                         "start_seconds": (started.elapsed().as_secs_f64() * 100.0).round() / 100.0,
                     });
@@ -562,6 +596,16 @@ impl Client {
         }
     }
 
+    /// http://127.0.0.1:<port>
+    pub fn base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// The server's key (sent as a bearer token).
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
     pub fn started_here(&self) -> bool {
         self.server.lock().unwrap().is_some()
     }
@@ -610,6 +654,8 @@ pub struct Runtime {
     home: PathBuf,
     search_on_gpu: bool,
     embed_device: String,
+    answer_device: String,
+    answer_context: i64,
     keep_alive_seconds: u64,
     index_threads: usize,
     memory_limit_percent: Option<u64>,
@@ -627,6 +673,8 @@ impl Runtime {
             home: settings.home.clone(),
             search_on_gpu: settings.search_on_gpu,
             embed_device: settings.embed_device.clone(),
+            answer_device: settings.device.clone(),
+            answer_context: settings.answer_context.clamp(2048, 131072),
             keep_alive_seconds: settings.keep_alive_minutes.clamp(5, 24 * 60) * 60,
             index_threads: settings.index_threads,
             memory_limit_percent: settings.memory_limit_percent,
@@ -671,26 +719,62 @@ impl Runtime {
     }
 
     /// The memory budget check (only when settings set memory_limit_percent, as off the Mac in Python).
-    fn fit_budget(&self) -> Result<(), ServerError> {
+    /// The keep-alive time (settings' keep_alive_minutes): how long a server idles before it sleeps or stops.
+    pub fn keep_alive(&self) -> Duration {
+        Duration::from_secs(self.keep_alive_seconds)
+    }
+
+    /// The answer model's context in tokens, shortened when the memory budget is tight.
+    fn answer_tokens(&self) -> i64 {
+        #[cfg(windows)]
+        if let (Some(percent), Some(total)) = (self.memory_limit_percent, win::total_memory_mib()) {
+            let room = (total * percent.clamp(5, 100) / 100).saturating_sub(APP_OVERHEAD_MIB);
+            if room < ANSWER_NEED_MIB {
+                return self.answer_context.min(if room >= 3300 { 4096 } else { 2048 });
+            }
+        }
+        self.answer_context
+    }
+
+    fn fit_budget(&self, role: &str) -> Result<(), ServerError> {
         #[cfg(windows)]
         if let (Some(percent), Some(total)) = (self.memory_limit_percent, win::total_memory_mib()) {
             let budget = total * percent.clamp(5, 100) / 100;
+            if role == "answer" {
+                if budget.saturating_sub(APP_OVERHEAD_MIB) < 2800 {
+                    return Err(other(format!("The answer model needs about 3 GB, more than the memory limit allows ({budget} MiB)")));
+                }
+                return Ok(());
+            }
             if budget.saturating_sub(APP_OVERHEAD_MIB) < NEED_MIB {
                 return Err(other(format!("The search engine needs about {NEED_MIB} MiB, more than the memory limit allows ({budget} MiB)")));
             }
         }
-        let _ = (APP_OVERHEAD_MIB, self.memory_limit_percent);
+        let _ = (APP_OVERHEAD_MIB, self.memory_limit_percent, role);
         Ok(())
     }
 
     /// Command-line arguments for a role (no host, port or key: Server adds those).
     fn args(&self, role: &str, device: &str) -> Result<Vec<String>, ServerError> {
-        let model = find_model(&self.home).ok_or_else(|| other("The search model (EmbeddingGemma 2) is not downloaded"))?;
         let gpu: Vec<String> = if device != "cpu" {
             vec!["--device".into(), device.into(), "-ngl".into(), "all".into()]
         } else {
             vec!["--device".into(), "none".into(), "-ngl".into(), "0".into()]
         };
+        let common: Vec<String> = ["--no-webui", "--offline", "-b", "2048", "-ub", "2048", "--sleep-idle-seconds"]
+            .map(String::from)
+            .into_iter()
+            .chain([self.keep_alive_seconds.to_string()])
+            .collect();
+        if role == "answer" {
+            let model = find_answer_model(&self.home).ok_or_else(|| other("The answer model (gemma3:4b) is not downloaded"))?;
+            let mut args: Vec<String> = vec!["-m".into(), model.to_string_lossy().into_owned(), "--no-mmproj".into()];
+            args.extend(common);
+            args.extend(["-c".into(), self.answer_tokens().to_string(), "-np".into(), "1".into()]);
+            args.extend(gpu);
+            return Ok(args);
+        }
+        let model = find_model(&self.home).ok_or_else(|| other("The search model (EmbeddingGemma 2) is not downloaded"))?;
         let mut args: Vec<String> = vec!["-m".into(), model.to_string_lossy().into_owned(), "--embedding".into()];
         args.extend(["--no-webui", "--offline", "-b", "2048", "-ub", "2048", "--sleep-idle-seconds"].map(String::from));
         args.push(self.keep_alive_seconds.to_string());
@@ -721,7 +805,11 @@ impl Runtime {
         if self.forced_cpu.lock().unwrap().iter().any(|r| r == role) {
             return false;
         }
-        if role == "search" { self.search_on_gpu } else { self.embed_device != "cpu" }
+        match role {
+            "search" => self.search_on_gpu,
+            "answer" => self.answer_device != "cpu",
+            _ => self.embed_device != "cpu",
+        }
     }
 
     fn gpu_key(&self, device: &Device) -> String {
@@ -751,13 +839,13 @@ impl Runtime {
     }
 
     /// (device, reason): the device with the most memory, if it is usable and has room.
-    fn best_gpu(&self) -> (Option<Device>, String) {
+    fn best_gpu(&self, need: u64) -> (Option<Device>, String) {
         let found = devices(&self.home);
         let Some(best) = found.into_iter().max_by_key(|d| d.total_mib) else { return (None, "no usable graphics card".into()) };
         if best.total_mib < MIN_GPU_MIB {
             return (None, "the graphics card has less than 1 GB of memory".into());
         }
-        if best.free_mib < NEED_MIB + GPU_MARGIN_MIB {
+        if best.free_mib < need + GPU_MARGIN_MIB {
             return (None, format!("not enough free graphics memory ({} MiB free)", best.free_mib));
         }
         (Some(best), String::new())
@@ -767,7 +855,7 @@ impl Runtime {
     /// passed: the index role runs the check itself the first time; search never waits for it.
     fn start(&self, role: &str) -> Result<Server, ServerError> {
         if self.wants_gpu(role) {
-            let (device, reason) = self.best_gpu();
+            let (device, reason) = self.best_gpu(if role == "answer" { ANSWER_NEED_MIB } else { NEED_MIB });
             match device {
                 Some(device) => match self.gpu_verdict(&device) {
                     None if role == "index" => {
@@ -775,6 +863,10 @@ impl Runtime {
                             return Ok(server);
                         }
                     }
+                    None if role == "answer" => match Server::start(role, &self.home, self.args(role, &device.id)?, &device.id) {
+                        Ok(server) => return Ok(server),
+                        Err(error) => eprintln!("{role} server could not start on the graphics card ({error}); using the CPU"),
+                    },
                     Some(v) if v["passed"].as_bool() == Some(true) => match Server::start(role, &self.home, self.args(role, &device.id)?, &device.id) {
                         Ok(server) => return Ok(server),
                         Err(error) => eprintln!("{role} server could not start on the graphics card ({error}); using the CPU"),
@@ -810,10 +902,10 @@ impl Runtime {
     /// A live server for ``role``: the one this process already uses, another process's, or a new one. ``fresh``: the
     /// last one failed; find or start another.
     pub fn client(&self, role: &str, fresh: bool) -> Result<Arc<Client>, ServerError> {
-        if role != "search" && role != "index" {
+        if !matches!(role, "search" | "index" | "answer") {
             return Err(other(format!("Unknown server role: {role}")));
         }
-        self.fit_budget()?;
+        self.fit_budget(role)?;
         let lock = self.role_lock(role);
         let _held = lock.lock().unwrap();
         self.linger.lock().unwrap().entry(role.into()).and_modify(|g| *g += 1); // cancels a pending linger

@@ -19,7 +19,7 @@ instead of a Python install, and indexing throughput (text extraction and hashin
 | Index | sqlite3 + FTS5 | rusqlite (bundled SQLite, FTS5), same schema |
 | Text from files | pymupdf, python-docx/pptx, openpyxl | PDF: MuPDF itself (mupdf-sys, the engine under pymupdf, so the text is the same); DOCX, PPTX, XLSX: zip + roxmltree |
 | OCR, picture and meaning vectors | rapidocr, llama.cpp servers | the same llama.cpp servers over HTTP (Juno already owns them); OCR via ONNX Runtime (`ort`) |
-| Ask Juno providers | httpx | reqwest (blocking client on worker threads) |
+| Ask Juno providers | httpx | ureq (blocking, on worker threads) with Windows' own TLS (SChannel) |
 | MCP server | Python stdio JSON-RPC | the same protocol, `juno-rs --mcp` |
 | Folder watching, hotkey, tray | watchdog, Win32 via ctypes | notify, global-hotkey, tray-icon |
 
@@ -61,9 +61,32 @@ Each milestone ends with a parity check against the Python app on the benchmark 
    through its record). corpus_medium: 726 vectors alike (lowest cosine 0.999999), 326 queries identical (308 with
    meaning matches). Run on this PC with DigUp's build of EmbeddingGemma 2 standing in for Juno's (JUNO_EMBED_MODEL,
    development only), the engine from JUNO_LLAMA_DIR.
-   Still to come: picture vectors and the picture projector (milestone 6), retrieval for answers (milestone 5).
-5. **Ask Juno.** Providers (local server, Claude and ChatGPT subscriptions, API keys), retrieval (`juno/rag.py`),
-   answer proof (`juno/proof.py`), streaming, chats store (same JSON files).
+   Still to come: picture vectors and the picture projector (milestone 6).
+5. **Ask Juno.** Done. `juno-core::ask` is `juno/rag.py`: the follow-up rewrite, small talk, retrieval (keyword and
+   meaning lists of several searches fused by reciprocal rank, scoped to one file when asked), the relevance band,
+   diversity (MMR), sources grown with their neighbours within each provider's budget, the prompt, the second look
+   (the model may ask to search again) and the citation stream that renumbers citations as they are written.
+   `juno-core::proof` is `juno/proof.py` (claims, values, support windows, the rewrite of what the sources do not
+   back), with the word measure only. `juno-core::providers` has the six providers: the answer server on this PC
+   (the `answer` role of the runtime, started on the first question and stopped after keep_alive_minutes), any
+   OpenAI-compatible server, the OpenAI and Claude APIs (keys read from Windows Credential Manager where Python's
+   keyring stores them, `juno-core::keys`), and Claude Code and Codex run locked down as Python runs them.
+   `juno-core::chats` reads and writes the same chat files. The panel switches to Ask Juno on Tab: the answer
+   streams into the chat with its cited files under it (click to open), Stop, New chat (Ctrl+N) and the chat
+   history drawer (Ctrl+H), and the footer names the chat model.
+   Parity: `rust/parity/ask_parity.py` runs both apps on one indexed home (meaning on the CPU, one search server)
+   and compares four things: retrieval, chosen sources and the full prompt for each question; the answer check on
+   answers made up from those sources (right, wrong, missing and invalid citations, changed numbers, cut sentences,
+   lists, "not in your files" lines, Beyond sections) and hand-written ones (dates, money, codes, times); citation
+   streaming on those answers written in seven citation styles and cut into random tokens; and whole answers
+   through a mock OpenAI-compatible server that answers from the sources it is sent, asks to search again and
+   rewrites follow-ups. corpus_medium: 276 questions, 263 checked answers, 263 streams, 62 whole answers (11 with a
+   second search, 10 rewritten): no differences. The answer model is not on this PC: JUNO_ANSWER_MODEL points the
+   local provider at another GGUF file (development only). `juno --snapshot` with JUNO_SNAPSHOT_ASK set asks a real
+   question in the panel and reopens the saved chat (development only).
+   Still to come: the reranker for proof and retrieval (an ONNX model, with OCR in milestone 6; Python leaves it
+   off by default), the chat model and API key pages of Settings (milestone 6), and asking about one file from
+   search results.
 6. **Everything else.** Settings pages, first-run setup, model downloads, MCP server, code search, OCR and picture
    layers, start at sign-in.
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.

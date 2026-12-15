@@ -26,6 +26,48 @@ pub fn vector_signature(model: &str) -> String {
     format!("{model}|{}", crate::indexer::ENRICH_VERSION)
 }
 const SEARCH_SQL: &str = "SELECT rowid, bm25(fts, 1.0, 2.5) FROM fts WHERE fts MATCH ?1 ORDER BY bm25(fts, 1.0, 2.5) LIMIT ?2";
+const SCOPED_SQL: &str = "SELECT rowid, bm25(fts, 1.0, 2.5) FROM fts WHERE fts MATCH ?1 AND rowid IN (SELECT value FROM json_each(?3)) \
+                          ORDER BY bm25(fts, 1.0, 2.5) LIMIT ?2";
+
+/// The passages of one file a chat about it searches (as JSON for SQL, and as a set).
+pub struct Scope {
+    json: String,
+    ids: std::collections::HashSet<i64>,
+    target: String,
+}
+
+/// A passage that may answer a question (retrieve in Python): its fused score and where it is.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub segment_id: i64,
+    pub path: String,
+    pub ord: i64,
+    pub kind: String,
+    pub text: String,
+    pub loc: Map<String, Value>,
+    pub header: String,
+    pub score: f64,
+    pub relevance: f64,
+}
+
+/// A passage next to another one of the same file.
+#[derive(Debug, Clone)]
+pub struct Neighbour {
+    pub segment_id: i64,
+    pub ord: i64,
+    pub kind: String,
+    pub text: String,
+    pub loc: Map<String, Value>,
+}
+
+fn parse_loc(text: Option<String>) -> Map<String, Value> {
+    text.and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+/// Python's paths.canonical: the real path, case-folded on Windows.
+pub fn canonical(path: &str) -> String {
+    normcase(&realpath(Path::new(path)).to_string_lossy())
+}
 
 #[derive(Debug, Clone)]
 pub struct SearchOptions {
@@ -152,7 +194,7 @@ impl Index {
     }
 
     /// (root, display folder) of an indexed file, or None when no tracked folder holds it.
-    fn place(&self, path: &str) -> Option<String> {
+    pub fn place(&self, path: &str) -> Option<String> {
         let lowered = normcase(path);
         let sep = if cfg!(windows) { '\\' } else { '/' };
         let root = self.roots.iter().find(|r| {
@@ -169,9 +211,13 @@ impl Index {
         Some(parts.join(" › "))
     }
 
-    fn ranked(&self, matching: &str, pool: usize) -> Vec<(i64, f64)> {
-        let Ok(mut statement) = self.con.prepare_cached(SEARCH_SQL) else { return vec![] };
-        let rows = statement.query_map(params![matching, pool as i64], |row| Ok((row.get::<_, i64>(0)?, -row.get::<_, f64>(1)?)));
+    fn ranked(&self, matching: &str, pool: usize, scope: Option<&Scope>) -> Vec<(i64, f64)> {
+        let Ok(mut statement) = self.con.prepare_cached(if scope.is_some() { SCOPED_SQL } else { SEARCH_SQL }) else { return vec![] };
+        let map = |row: &rusqlite::Row| Ok((row.get::<_, i64>(0)?, -row.get::<_, f64>(1)?));
+        let rows = match scope {
+            Some(scope) => statement.query_map(params![matching, pool as i64, scope.json], map),
+            None => statement.query_map(params![matching, pool as i64], map),
+        };
         match rows {
             Ok(rows) => rows.collect::<Result<Vec<_>, _>>().unwrap_or_default(), // a query FTS can't parse: nothing
             Err(_) => vec![],
@@ -179,7 +225,7 @@ impl Index {
     }
 
     /// Whole words (and simple singulars) first; then 3+ letter prefixes so results appear while typing.
-    fn keyword(&self, query: &str, pool: usize) -> Vec<(i64, f64)> {
+    fn keyword(&self, query: &str, pool: usize, scope: Option<&Scope>) -> Vec<(i64, f64)> {
         let toks = tokens(query);
         if toks.is_empty() {
             return vec![];
@@ -201,11 +247,11 @@ impl Index {
             .map(|(q, _)| format!("{q}*"))
             .collect::<Vec<_>>()
             .join(" OR ");
-        let mut ranked = self.ranked(&exact, pool);
+        let mut ranked = self.ranked(&exact, pool, scope);
         if !prefix.is_empty() && ranked.len() < pool {
             let seen: std::collections::HashSet<i64> = ranked.iter().map(|(id, _)| *id).collect();
             let more: Vec<(i64, f64)> =
-                self.ranked(&prefix, pool).into_iter().filter(|(id, _)| !seen.contains(id)).take(pool - ranked.len()).collect();
+                self.ranked(&prefix, pool, scope).into_iter().filter(|(id, _)| !seen.contains(id)).take(pool - ranked.len()).collect();
             ranked.extend(more);
         }
         ranked
@@ -213,7 +259,7 @@ impl Index {
 
     /// For each identifier or date in the query, the passages that contain it as a phrase (its pieces adjacent and in
     /// order, in any of its written forms), best BM25 first.
-    fn phrases(&self, profile: &QueryProfile, pool: usize) -> Vec<Vec<(i64, f64)>> {
+    fn phrases(&self, profile: &QueryProfile, pool: usize, scope: Option<&Scope>) -> Vec<Vec<(i64, f64)>> {
         let mut lists = vec![];
         for (number, forms) in profile.identifiers.iter().enumerate() {
             let phrases: Vec<String> = forms.iter().map(|f| format!("\"{}\"", f.join(" "))).collect();
@@ -223,7 +269,7 @@ impl Index {
                 matches.push(phrases.iter().map(|p| format!("{p} *")).collect::<Vec<_>>().join(" OR "));
             }
             for m in matches {
-                lists.push(self.ranked(&m, pool));
+                lists.push(self.ranked(&m, pool, scope));
             }
         }
         lists
@@ -298,7 +344,15 @@ impl Index {
     /// Meaning matches [(segment id, similarity)], best first. Text passages and picture vectors each keep the matches
     /// near their own best one (a picture's similarity to a text query runs on its own scale). Also a note when
     /// meaning search had to be left out.
-    fn semantic(&self, query: &str, pool: usize, meaning: Option<&dyn QueryVectors>, band: f64) -> (Vec<(i64, f64)>, Option<String>) {
+    fn semantic(
+        &self,
+        query: &str,
+        pool: usize,
+        meaning: Option<&dyn QueryVectors>,
+        band: f64,
+        scope: Option<&Scope>,
+        pictures: bool,
+    ) -> (Vec<(i64, f64)>, Option<String>) {
         let Some(meaning) = meaning else { return (vec![], None) };
         if self.meta("embed_signature") != Some(vector_signature(&meaning.signature())) {
             return (vec![], Some("Search by meaning is catching up — Rescan to finish.".into()));
@@ -319,9 +373,11 @@ impl Index {
         vector.iter_mut().for_each(|x| *x /= norm);
         let scores = dot_all(&matrix.data, &vector, matrix.dim);
         let mut found: Vec<(i64, f64)> = vec![];
-        let groups: &[bool] = if matrix.picture.iter().any(|p| *p) { &[false, true] } else { &[false] };
+        let groups: &[bool] = if pictures && matrix.picture.iter().any(|p| *p) { &[false, true] } else { &[false] };
+        // with a scope, only that file's passages compete (and set the bar for "close to the best")
+        let inside = |i: usize| scope.is_none_or(|s| s.ids.contains(&matrix.ids[i]));
         for picture in groups {
-            let mut order: Vec<usize> = (0..scores.len()).filter(|i| matrix.picture[*i] == *picture).collect();
+            let mut order: Vec<usize> = (0..scores.len()).filter(|i| matrix.picture[*i] == *picture && inside(*i)).collect();
             order.sort_by(|a, b| scores[*b].partial_cmp(&scores[*a]).unwrap_or(std::cmp::Ordering::Equal));
             order.truncate(pool);
             let Some(best) = order.first().map(|i| scores[*i] as f64) else { continue };
@@ -370,9 +426,9 @@ impl Index {
         let limit = options.limit.clamp(1, 50);
         let pool = (limit * 4).max(40);
         let profile = QueryProfile::new(query);
-        let keyword = self.keyword(query, pool);
-        let phrases = self.phrases(&profile, pool);
-        let (semantic, note) = self.semantic(query, pool, meaning, SEMANTIC_BAND);
+        let keyword = self.keyword(query, pool, None);
+        let phrases = self.phrases(&profile, pool, None);
+        let (semantic, note) = self.semantic(query, pool, meaning, SEMANTIC_BAND, None, true);
         let mut ordered = Self::fuse(&keyword, &semantic, &phrases, profile.semantic_weight);
         let ids: Vec<i64> = ordered.iter().map(|(id, _)| *id).collect();
         let rows = self.rows(&ids)?;
@@ -457,6 +513,139 @@ impl Index {
             first.notes.push(note);
         }
         Ok(results)
+    }
+}
+
+impl Index {
+    /// 'Downloads › Reports' for a file in Downloads\\Reports (the parent folder when no tracked folder holds it).
+    pub fn display_folder(&self, path: &str) -> String {
+        self.place(path).unwrap_or_else(|| Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// The passage ids of one file, matched the way paths are compared everywhere else.
+    pub fn scope(&self, path: &str) -> Scope {
+        let target = canonical(path);
+        let indexed: Vec<String> = self
+            .con
+            .prepare_cached("SELECT path FROM files")
+            .and_then(|mut s| s.query_map([], |r| r.get(0)).and_then(|rows| rows.collect()))
+            .unwrap_or_default();
+        // Indexed paths are real paths: compare them as text first, and resolve each one only if none matches.
+        let mut files: Vec<&String> = indexed.iter().filter(|p| normcase(p) == target).collect();
+        if files.is_empty() {
+            files = indexed.iter().filter(|p| canonical(p) == target).collect();
+        }
+        let mut ids = vec![];
+        for file in files {
+            if let Ok(mut s) = self.con.prepare_cached("SELECT id FROM segments WHERE path=?1") {
+                if let Ok(rows) = s.query_map([file], |r| r.get::<_, i64>(0)) {
+                    ids.extend(rows.filter_map(Result::ok));
+                }
+            }
+        }
+        Scope { json: serde_json::to_string(&ids).unwrap(), ids: ids.into_iter().collect(), target }
+    }
+
+    /// Candidate passages for answering ``query``: keyword and meaning matches, ``pool`` of each, fused by reciprocal
+    /// rank to the best ``keep``. No per-file limit; file-name-only entries and pictures are left out.
+    pub fn retrieve(
+        &self,
+        query: &str,
+        meaning: Option<&dyn QueryVectors>,
+        pool: usize,
+        keep: usize,
+        path: Option<&str>,
+        band: f64,
+    ) -> Vec<Candidate> {
+        let query = query.trim();
+        if query.is_empty() {
+            return vec![];
+        }
+        let scope = path.map(|p| self.scope(p));
+        let profile = QueryProfile::new(query);
+        let keyword = self.keyword(query, pool, scope.as_ref());
+        let (semantic, _) = self.semantic(query, pool, meaning, band, scope.as_ref(), false); // answers need text
+        let phrases = self.phrases(&profile, pool, scope.as_ref());
+        let ordered = Self::fuse(&keyword, &semantic, &phrases, profile.semantic_weight);
+        let ids: Vec<i64> = ordered.iter().map(|(id, _)| *id).collect();
+        let Ok(mut statement) = self.con.prepare_cached(
+            "SELECT s.id, s.path, s.ord, s.kind, s.text, s.location FROM segments s JOIN files f ON f.path = s.path \
+             WHERE s.id IN (SELECT value FROM json_each(?1)) AND f.status='ok'",
+        ) else {
+            return vec![];
+        };
+        let rows: HashMap<i64, (String, i64, String, String, Option<String>)> = statement
+            .query_map([serde_json::to_string(&ids).unwrap()], |r| {
+                Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, Option<String>>(4)?.unwrap_or_default(), r.get(5)?)))
+            })
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default();
+        let mut found = vec![];
+        for (id, info) in ordered {
+            let Some((file, ord, kind, text, location)) = rows.get(&id) else { continue };
+            if kind == "file" || kind == "picture" {
+                continue;
+            }
+            if scope.as_ref().is_some_and(|s| canonical(file) != s.target) {
+                continue;
+            }
+            let Some(folder) = self.place(file) else { continue };
+            let loc = parse_loc(location.clone());
+            found.push(Candidate {
+                segment_id: id,
+                path: file.clone(),
+                ord: *ord,
+                kind: kind.clone(),
+                text: text.clone(),
+                header: crate::extract::chunk_header(file, &folder, kind, &loc),
+                loc,
+                score: info.score,
+                relevance: 0.0,
+            });
+            if found.len() >= keep {
+                break;
+            }
+        }
+        found
+    }
+
+    /// Passages next to passage ``ord`` of ``path`` (same file, readable text only), in order.
+    pub fn neighbours(&self, path: &str, ord: i64, radius: i64) -> Vec<Neighbour> {
+        let Ok(mut statement) = self.con.prepare_cached(
+            "SELECT id, ord, kind, text, location FROM segments WHERE path=?1 AND ord BETWEEN ?2 AND ?3 \
+             AND ord >= 0 AND kind NOT IN ('file', 'picture') ORDER BY ord",
+        ) else {
+            return vec![];
+        };
+        statement
+            .query_map(params![path, ord - radius, ord + radius], |r| {
+                Ok(Neighbour {
+                    segment_id: r.get(0)?,
+                    ord: r.get(1)?,
+                    kind: r.get(2)?,
+                    text: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    loc: parse_loc(r.get(4)?),
+                })
+            })
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    /// {segment id: unit vector} for the passages that have one (for diversity among an answer's sources).
+    pub fn vectors_for(&self, ids: &[i64]) -> HashMap<i64, Vec<f32>> {
+        if self.load_matrix().is_err() {
+            return HashMap::new();
+        }
+        let matrix = self.matrix.borrow();
+        let Some(matrix) = matrix.as_ref().filter(|m| m.dim > 0) else { return HashMap::new() };
+        let wanted: std::collections::HashSet<i64> = ids.iter().copied().collect();
+        let mut out = HashMap::new();
+        for (row, id) in matrix.ids.iter().enumerate() {
+            if wanted.contains(id) {
+                out.insert(*id, matrix.data[row * matrix.dim..(row + 1) * matrix.dim].to_vec());
+            }
+        }
+        out
     }
 }
 

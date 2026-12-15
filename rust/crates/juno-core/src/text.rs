@@ -18,7 +18,7 @@ pub const STOPWORDS: &[&str] = &[
 /// A keyword-only match must contain this share of the query's meaningful words (all of 1-2).
 pub const CONFIDENT_SHARE: f64 = 0.6;
 
-const MONTHS: [&str; 12] = [
+pub const MONTHS: [&str; 12] = [
     "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
 ];
 
@@ -315,7 +315,7 @@ impl QueryProfile {
 }
 
 /// True when ``sequence`` occurs in ``words`` as adjacent words, in order.
-fn contains(words: &[String], sequence: &[String]) -> bool {
+pub fn contains(words: &[String], sequence: &[String]) -> bool {
     let size = sequence.len();
     size > 0 && words.len() >= size && words.windows(size).any(|window| window == sequence)
 }

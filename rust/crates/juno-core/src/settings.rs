@@ -48,6 +48,22 @@ pub struct Settings {
     /// The share of memory Juno plans to stay within; None (the default off the Mac): no limit.
     pub memory_limit_percent: Option<u64>,
     pub picture_search: bool,
+    /// Ask Juno: which provider writes answers (local | claude_code | codex | anthropic | openai | compatible) and its model.
+    pub provider: String,
+    pub model: String,
+    pub compatible_base_url: String,
+    /// The answer model's device: 'auto' (GPU when available) | 'cpu'.
+    pub device: String,
+    /// Thinking, for models that support it (Claude: low | medium | high).
+    pub effort: String,
+    pub temperature: f64,
+    /// Tokens the answer model on this PC reads at once.
+    pub answer_context: i64,
+    /// The model may add general knowledge, clearly labelled, after what the files say.
+    pub answer_beyond_files: bool,
+    pub save_chat_history: bool,
+    /// Empty: JUNO_HOME\Chats.
+    pub chats_folder: String,
 }
 
 impl Settings {
@@ -94,10 +110,32 @@ impl Settings {
             memory_limit_percent: whole("memory_limit_percent").filter(|n| *n > 0).map(|n| n as u64)
                 .or(if cfg!(target_os = "macos") { Some(25) } else { None }),
             picture_search: flag("picture_search", true),
+            provider: text("provider", "local").replace("ollama", "local"),
+            model: if raw.get("provider").and_then(Value::as_str) == Some("ollama") { String::new() } else { text("model", "") },
+            compatible_base_url: text("compatible_base_url", ""),
+            device: text("device", "auto"),
+            effort: text("effort", "off"),
+            temperature: raw.get("temperature").and_then(Value::as_f64).unwrap_or(0.2),
+            answer_context: whole("answer_context").or_else(|| whole("ollama_context")).unwrap_or(10240),
+            answer_beyond_files: flag("answer_beyond_files", false),
+            save_chat_history: flag("save_chat_history", true),
+            chats_folder: text("chats_folder", ""),
         }
     }
 
     pub fn db_path(&self) -> PathBuf {
         self.home.join("index.sqlite")
+    }
+
+    /// Where chats are saved (chats_folder, with %VARIABLES% expanded, else JUNO_HOME\Chats).
+    pub fn chats_dir(&self) -> PathBuf {
+        if self.chats_folder.trim().is_empty() {
+            return self.home.join("Chats");
+        }
+        let expanded = regex::Regex::new(r"%([^%]+)%")
+            .unwrap()
+            .replace_all(&self.chats_folder, |m: &regex::Captures| std::env::var(&m[1]).unwrap_or_else(|_| m[0].to_string()))
+            .into_owned();
+        PathBuf::from(expanded)
     }
 }

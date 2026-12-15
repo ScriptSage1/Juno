@@ -4,6 +4,13 @@
 //!   juno-rs batch QUERIES.txt [--weak] [--keyword] [--home DIR]                         one JSON line per query
 //!   juno-rs index [--quiet] [--keyword] [--home DIR]                                     bring the index up to date
 //!   juno-rs bench QUERIES.txt [--repeat N] [--hybrid] [--home DIR]                        search time per query
+//!   juno-rs ask "question" [--provider KIND] [--model M] [--scope FILE] [--json] [--home DIR]  an answer from the files
+//!
+//! For the parity scripts (JSON cases on stdin, one JSON line out per case):
+//!   juno-rs proof            answers checked against their sources (proof.check)
+//!   juno-rs stream           citations cleaned while an answer streams (CitationStream)
+//!   juno-rs sources          retrieval, chosen sources and the prompt for questions
+//!   juno-rs ask-batch        whole answers (with --provider / --model)
 //!
 //! Search and indexing use meaning (the EmbeddingGemma vectors, through the llama.cpp search server: Python's if it
 //! runs, else one started here) unless --keyword, search by meaning is off in settings, or the model is missing.
@@ -14,7 +21,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use juno_core::ask::{self, CitationStream, Event, Question, Source};
 use juno_core::embed::{Embedder, QueryVectors};
+use juno_core::providers::{self, Message};
 use juno_core::runtime::Runtime;
 use juno_core::{data_home, Index, SearchOptions, Settings};
 
@@ -150,10 +159,125 @@ fn run() -> Result<(), String> {
             );
             Ok(())
         }
+        "proof" => {
+            for case in stdin_cases()? {
+                let sources: Vec<Source> = case["sources"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|s| Source {
+                        n: s["n"].as_u64().unwrap_or(0) as usize,
+                        text: text(&s["text"]),
+                        filename: text(&s["filename"]),
+                        label: text(&s["label"]),
+                        location: text(&s["location"]),
+                        parts: s["parts"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|p| (text(&p[0]), p[1].as_object().cloned().unwrap_or_default()))
+                            .collect(),
+                        ..Source::default()
+                    })
+                    .collect();
+                let checked = juno_core::proof::check(&text(&case["answer"]), &sources, &text(&case["question"]), juno_core::proof::NOT_FOUND);
+                println!("{}", serde_json::to_string(&checked).unwrap());
+            }
+            Ok(())
+        }
+        "stream" => {
+            for case in stdin_cases()? {
+                let valid = case["valid"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()).map(|v| v as usize);
+                let mut stream = CitationStream::new(valid);
+                let mut pieces: Vec<String> = case["tokens"].as_array().into_iter().flatten().map(|t| stream.feed(&text(t))).collect();
+                pieces.push(stream.finish());
+                println!("{}", serde_json::json!({"pieces": pieces, "text": stream.text, "used": stream.used()}));
+            }
+            Ok(())
+        }
+        "sources" => {
+            // retrieval, the chosen sources and the messages for each case: {question, query, history, scope, beyond, kind}
+            let embedder = embedder(&settings, take_flag(&mut args, "--keyword"));
+            let _stop = Stop(&embedder);
+            let index = Index::open(&settings).map_err(|e| e.to_string())?;
+            for case in stdin_cases()? {
+                let question = text(&case["question"]);
+                let query = case["query"].as_str().map(String::from).unwrap_or_else(|| question.clone());
+                let mut queries = vec![query.clone()];
+                queries.extend(case["searches"].as_array().into_iter().flatten().map(text));
+                let scope = case["scope"].as_str();
+                let history: Vec<Message> = serde_json::from_value(case["history"].clone()).unwrap_or_default();
+                let (ranked, retrieved) = ask::gather(&index, &queries, meaning(&embedder), scope);
+                let sources = ask::build_sources(&index, &ask::choose(&index, &ranked, scope), ask::budget_chars(case["kind"].as_str().unwrap_or("local")));
+                let messages = ask::build_messages(&question, &sources, &history, case["beyond"].as_bool().unwrap_or(false), scope, Some(&query), !sources.is_empty());
+                let ranked: Vec<serde_json::Value> = ranked.iter().map(|c| serde_json::json!([c.segment_id, c.relevance])).collect();
+                println!("{}", serde_json::json!({"retrieved": retrieved, "ranked": ranked, "sources": sources, "messages": messages}));
+            }
+            Ok(())
+        }
+        "ask" | "ask-batch" => {
+            let kind = take_value(&mut args, "--provider");
+            let model = take_value(&mut args, "--model");
+            let scope = take_value(&mut args, "--scope");
+            let as_json = take_flag(&mut args, "--json");
+            let embedder = embedder(&settings, take_flag(&mut args, "--keyword"));
+            let _stop = Stop(&embedder);
+            let runtime = embedder.as_ref().map(|e| e.runtime.clone()).unwrap_or_else(|| Runtime::new(&settings));
+            let provider = providers::for_settings(&settings, runtime.clone(), kind.as_deref(), model.as_deref());
+            let index = Index::open(&settings).map_err(|e| e.to_string())?;
+            let cases: Vec<serde_json::Value> = if command == "ask" {
+                vec![serde_json::json!({"question": args.join(" "), "scope": scope})]
+            } else {
+                stdin_cases()?
+            };
+            for case in cases {
+                let history: Vec<Message> = serde_json::from_value(case["history"].clone()).unwrap_or_default();
+                let question = text(&case["question"]);
+                let q = Question { question: &question, history: &history, only_path: case["scope"].as_str(), beyond: settings.answer_beyond_files };
+                let live = command == "ask" && !as_json;
+                let mut on_event = |event: Event| match event {
+                    Event::Token(t) if live => {
+                        use std::io::Write;
+                        print!("{t}");
+                        let _ = std::io::stdout().flush();
+                    }
+                    Event::Status(s) if live => eprintln!("· {s}"),
+                    _ => {}
+                };
+                let result = ask::ask(&index, provider.as_ref(), meaning(&embedder), &q, &mut on_event, &|| false);
+                match result {
+                    Ok(answer) if live => {
+                        println!();
+                        for c in &answer.citations {
+                            println!("[{}] {} · {}", c.number.unwrap_or(0), c.filename, c.location);
+                        }
+                        for flag in &answer.flags {
+                            eprintln!("unverified: {} ({})", flag.sentence, flag.reasons.join(", "));
+                        }
+                    }
+                    Ok(answer) => println!("{}", serde_json::to_string(&answer).unwrap()),
+                    Err(error) if live => return Err(error.to_string()),
+                    Err(error) => println!("{}", serde_json::json!({"error": error.to_string()})),
+                }
+            }
+            runtime.stop_all();
+            Ok(())
+        }
         _ => Err("usage: juno-rs search \"query\" [--limit N] [--per-file N] [--weak] [--home DIR]\n       \
                   juno-rs bench QUERIES.txt [--repeat N] [--home DIR]"
             .into()),
     }
+}
+
+/// The JSON array of cases on stdin.
+fn stdin_cases() -> Result<Vec<serde_json::Value>, String> {
+    let mut input = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).map_err(|e| e.to_string())?;
+    serde_json::from_str(&input).map_err(|e| format!("stdin: {e}"))
+}
+
+fn text(value: &serde_json::Value) -> String {
+    value.as_str().unwrap_or("").to_string()
 }
 
 fn main() -> ExitCode {
