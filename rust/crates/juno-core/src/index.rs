@@ -3,7 +3,7 @@
 //! and meaning matches fused by reciprocal rank.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -74,11 +74,18 @@ pub struct SearchOptions {
     pub limit: usize,
     pub per_file: usize,
     pub include_weak: bool,
+    /// Only passages of this one file.
+    pub path: Option<String>,
+    /// Only files with these suffixes ('.pdf'); from extract::kind_suffixes.
+    pub suffixes: Option<HashSet<String>>,
+    /// Only files changed at or after / before these times (nanoseconds since 1970, as files.mtime_ns).
+    pub modified_after: Option<f64>,
+    pub modified_before: Option<f64>,
 }
 
 impl Default for SearchOptions {
     fn default() -> Self {
-        SearchOptions { limit: 10, per_file: 2, include_weak: false }
+        SearchOptions { limit: 10, per_file: 2, include_weak: false, path: None, suffixes: None, modified_after: None, modified_before: None }
     }
 }
 
@@ -424,11 +431,14 @@ impl Index {
             return Ok(vec![]);
         }
         let limit = options.limit.clamp(1, 50);
-        let pool = (limit * 4).max(40);
+        let (after, before) = (options.modified_after, options.modified_before);
+        let filtered = options.suffixes.is_some() || after.is_some() || before.is_some();
+        let pool = (limit * 4).max(40) * if filtered { 5 } else { 1 }; // a filter drops candidates after ranking: look further down
+        let scope = options.path.as_deref().map(|p| self.scope(p));
         let profile = QueryProfile::new(query);
-        let keyword = self.keyword(query, pool, None);
-        let phrases = self.phrases(&profile, pool, None);
-        let (semantic, note) = self.semantic(query, pool, meaning, SEMANTIC_BAND, None, true);
+        let keyword = self.keyword(query, pool, scope.as_ref());
+        let phrases = self.phrases(&profile, pool, scope.as_ref());
+        let (semantic, note) = self.semantic(query, pool, meaning, SEMANTIC_BAND, scope.as_ref(), true);
         let mut ordered = Self::fuse(&keyword, &semantic, &phrases, profile.semantic_weight);
         let ids: Vec<i64> = ordered.iter().map(|(id, _)| *id).collect();
         let rows = self.rows(&ids)?;
@@ -481,6 +491,16 @@ impl Index {
         for (id, info) in &ordered {
             let Some(row) = rows.get(id) else { continue };
             let Some(folder) = self.place(&row.path) else { continue };
+            if filtered {
+                let suffix = Path::new(&row.path).extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default();
+                let mtime = row.mtime_ns as f64;
+                if options.suffixes.as_ref().is_some_and(|s| !s.contains(&suffix))
+                    || after.is_some_and(|a| mtime < a)
+                    || before.is_some_and(|b| mtime >= b)
+                {
+                    continue;
+                }
+            }
             if !is_confident(&profile, &row.seen, &row.kind, info.semantic_score) {
                 if options.include_weak {
                     weak.push((*id, info, row, folder));
@@ -677,16 +697,32 @@ fn dot_all(data: &[f32], vector: &[f32], dim: usize) -> Vec<f32> {
 /// The indexed text of one file from its matching passage on: what the preview shows (read_excerpt in Python).
 #[derive(Debug, Clone, Serialize)]
 pub struct Excerpt {
-    pub location: String,
+    /// None when the file has no text passages (a picture without text).
+    pub location: Option<String>,
     pub text: String,
     pub truncated: bool,
 }
 
 impl Index {
     pub fn excerpt(&self, path: &str, segment_id: Option<i64>, max_chars: usize) -> Result<Excerpt, String> {
+        self.read_excerpt(path, segment_id, None, None, max_chars)
+    }
+
+    /// Indexed text of one file, starting at the passage ``segment_id``, the first on ``page`` or the one holding
+    /// ``line`` (read_excerpt in Python). Only a file that is still inside a tracked folder.
+    pub fn read_excerpt(&self, path: &str, segment_id: Option<i64>, page: Option<i64>, line: Option<i64>, max_chars: usize) -> Result<Excerpt, String> {
         let max_chars = max_chars.clamp(200, 8000);
-        if self.place(path).is_none() {
+        let target = canonical(path);
+        let sep = if cfg!(windows) { '\\' } else { '/' };
+        let inside = self.roots.iter().any(|root| {
+            let root = canonical(&root.to_string_lossy());
+            target == root || target.starts_with(&format!("{}{sep}", root.trim_end_matches(sep)))
+        });
+        if !inside {
             return Err("This file is no longer in a tracked folder".into());
+        }
+        if !realpath(Path::new(path)).is_file() {
+            return Err("File not found — it may have been moved or deleted".into());
         }
         let status: Option<(String, Option<String>)> = self
             .con
@@ -712,7 +748,15 @@ impl Index {
             .filter_map(Result::ok)
             .filter(|(_, kind, _, _)| kind != "file" && kind != "picture") // just the name / no text
             .collect();
-        let start = segment_id.and_then(|id| passages.iter().position(|p| p.0 == id)).unwrap_or(0);
+        let number = |loc: &Map<String, Value>, key: &str| loc.get(key).and_then(Value::as_i64);
+        let start = passages
+            .iter()
+            .position(|(id, _, _, loc)| {
+                segment_id.is_some_and(|s| s == *id)
+                    || page.is_some_and(|p| number(loc, "page") == Some(p))
+                    || line.is_some_and(|l| number(loc, "line").unwrap_or(0) <= l && l <= number(loc, "end_line").unwrap_or(0))
+            })
+            .unwrap_or(0);
         let (mut parts, mut used, mut first, mut last) = (vec![], 0usize, None::<String>, String::new());
         for (_, kind, text, loc) in &passages[start..] {
             if used >= max_chars {
@@ -726,9 +770,8 @@ impl Index {
             first.get_or_insert_with(|| label.clone());
             last = label;
         }
-        let first = first.unwrap_or_default();
         Ok(Excerpt {
-            location: if first == last { first } else { format!("{first} to {last}") },
+            location: first.map(|first| if first == last { first } else { format!("{first} to {last}") }),
             truncated: used >= max_chars || start + parts.len() < passages.len(),
             text: parts.join("\n\n"),
         })

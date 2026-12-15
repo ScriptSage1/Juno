@@ -64,6 +64,8 @@ pub struct Settings {
     pub save_chat_history: bool,
     /// Empty: JUNO_HOME\Chats.
     pub chats_folder: String,
+    /// Code in the tracked folders is indexed for the MCP server's search_code tool.
+    pub code_search: bool,
 }
 
 impl Settings {
@@ -120,11 +122,16 @@ impl Settings {
             answer_beyond_files: flag("answer_beyond_files", false),
             save_chat_history: flag("save_chat_history", true),
             chats_folder: text("chats_folder", ""),
+            code_search: flag("code_search", true),
         }
     }
 
     pub fn db_path(&self) -> PathBuf {
         self.home.join("index.sqlite")
+    }
+
+    pub fn code_db_path(&self) -> PathBuf {
+        self.home.join("code.sqlite")
     }
 
     /// Where chats are saved (chats_folder, with %VARIABLES% expanded, else JUNO_HOME\Chats).

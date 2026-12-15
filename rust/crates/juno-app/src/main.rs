@@ -6,6 +6,7 @@
 //!   juno [--home DIR] [--hidden]            run (the panel opens at once unless --hidden)
 //!   juno --snapshot DIR [--home DIR]        draw each state in both themes to PNG files, then quit
 //!   juno --measure FILE [--home DIR]        write start-up timings to FILE, then quit after a few seconds
+//!   juno --mcp [--home DIR]                 serve search_files, read_passage and search_code to other AI tools (stdio)
 //!
 //! Tab switches the panel between search and Ask Juno (ask.rs).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -695,6 +696,11 @@ fn main() {
         (at < args.len()).then(|| args.remove(at))
     };
     let home = value("--home").map(PathBuf::from).unwrap_or_else(data_home);
+    if std::env::args().any(|a| a == "--mcp") {
+        // the MCP server for other AI tools: stdin/stdout only, no window
+        let _ = juno_core::mcp::serve(&home);
+        return;
+    }
     let snapshot = value("--snapshot").map(PathBuf::from);
     let measure = value("--measure").map(PathBuf::from);
     let hidden = args.iter().any(|a| a == "--hidden");

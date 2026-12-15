@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS layers(path TEXT, layer TEXT, signature TEXT, status 
 CREATE TABLE IF NOT EXISTS media_cache(hash TEXT, layer TEXT, signature TEXT, payload BLOB, used_at REAL,
                                        PRIMARY KEY(hash, layer, signature));
 ";
-const SCHEMA_VERSION: &str = "3";
+pub const SCHEMA_VERSION: &str = "3";
 pub const ENRICH_VERSION: &str = "header-v1";
 const EMBED_PAGE: usize = 2000; // passages read from the database at a time while embedding
 /// Name passages of "only new files" folders' old files get no vector.

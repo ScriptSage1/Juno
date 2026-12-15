@@ -4,6 +4,7 @@
 //!   juno-rs batch QUERIES.txt [--weak] [--keyword] [--home DIR]                         one JSON line per query
 //!   juno-rs index [--quiet] [--keyword] [--home DIR]                                     bring the index up to date
 //!   juno-rs bench QUERIES.txt [--repeat N] [--hybrid] [--home DIR]                        search time per query
+//!   juno-rs --mcp [--home DIR]                                                         the MCP server on stdin/stdout
 //!   juno-rs ask "question" [--provider KIND] [--model M] [--scope FILE] [--json] [--home DIR]  an answer from the files
 //!
 //! For the parity scripts (JSON cases on stdin, one JSON line out per case):
@@ -78,6 +79,7 @@ fn run() -> Result<(), String> {
     let settings = Settings::load(&home);
     let command = if args.is_empty() { String::new() } else { args.remove(0) };
     match command.as_str() {
+        "--mcp" | "mcp" => juno_core::mcp::serve(&home).map_err(|e| e.to_string()),
         "search" => {
             let mut options = SearchOptions::default();
             if let Some(v) = take_value(&mut args, "--limit") {

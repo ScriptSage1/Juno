@@ -88,7 +88,17 @@ Each milestone ends with a parity check against the Python app on the benchmark 
    off by default), the chat model and API key pages of Settings (milestone 6), and asking about one file from
    search results.
 6. **Everything else.** Settings pages, first-run setup, model downloads, MCP server, code search, OCR and picture
-   layers, start at sign-in.
+   layers, start at sign-in. In progress, one part at a time:
+   - MCP server: done. `juno-core::mcp` (`juno --mcp`, `juno-rs --mcp`) is `juno/mcp_server.py`: the protocol,
+     search_files (with the kind, date and one-file filters, now in `Index::search` too), read_passage (from a
+     passage, a page or a line), search_code, consent per AI tool (mcp_clients.json, a message box) and the call log
+     (mcp_calls.jsonl), both shared with the Python app. `juno-core::code_search` is the reading side of
+     `juno/code_search.py` (fusion, exact names, call graph); code.sqlite is still built by the Python app.
+     Parity: `rust/parity/mcp_parity.py` sends 605 messages (handshake, malformed messages, every bad argument,
+     searches with filters, reads, code searches, a refused client) to both servers: every reply and all 594 call
+     log entries identical.
+   - Still to do: the code indexer (Python chunks with `ast`: needs a Python parser crate), folder watcher, start at
+     sign-in, OCR and picture layers and picture vectors, the reranker, model downloads, first-run setup, Settings.
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 
 ## Building

@@ -3,6 +3,7 @@
 
 pub mod ask;
 pub mod chats;
+pub mod code_search;
 pub mod embed;
 pub mod extract;
 pub mod index;
@@ -13,6 +14,7 @@ pub mod proof;
 pub mod providers;
 pub mod runtime;
 pub mod location;
+pub mod mcp;
 pub mod settings;
 pub mod text;
 
