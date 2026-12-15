@@ -2,6 +2,7 @@
 //!
 //!   juno-rs search "query" [--limit N] [--per-file N] [--weak] [--home DIR]   results as JSON
 //!   juno-rs batch QUERIES.txt [--weak] [--home DIR]                         one JSON line per query
+//!   juno-rs index [--quiet] [--home DIR]                                     bring the index up to date
 //!   juno-rs bench QUERIES.txt [--repeat N] [--home DIR]                       search time per query
 //!
 //! The data folder is --home, else JUNO_HOME, else Juno's usual folder (the index the Python app keeps).
@@ -59,6 +60,18 @@ fn run() -> Result<(), String> {
                 let results = index.search(query, &options).map_err(|e| e.to_string())?;
                 println!("{}", serde_json::to_string(&results).unwrap());
             }
+            Ok(())
+        }
+        "index" => {
+            // layers 1 and 2: names, then the text of new and changed files; prints the summary as JSON
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let quiet = take_flag(&mut args, "--quiet");
+            let summary = juno_core::update(&settings, &cancel, &mut |p| {
+                if !quiet && p.phase != "indexing" {
+                    eprintln!("{} {}/{}", p.phase, p.done, p.total);
+                }
+            })?;
+            println!("{}", serde_json::to_string_pretty(&summary).unwrap());
             Ok(())
         }
         "bench" => {

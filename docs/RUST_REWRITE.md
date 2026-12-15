@@ -17,7 +17,7 @@ instead of a Python install, and indexing throughput (text extraction and hashin
 |---|---|---|
 | UI | PySide6 (Qt widgets) | Slint with its CPU renderer (measured: 180+ fps while animating in ~35 MB, against ~65 fps in ~110 MB for its OpenGL renderer); "Made with Slint" credit in About, per its royalty-free licence |
 | Index | sqlite3 + FTS5 | rusqlite (bundled SQLite, FTS5), same schema |
-| Text from files | pymupdf, python-docx/pptx, openpyxl | PDF: pdfium; Office: zip + quick-xml; spreadsheets: calamine |
+| Text from files | pymupdf, python-docx/pptx, openpyxl | PDF: MuPDF itself (mupdf-sys, the engine under pymupdf, so the text is the same); DOCX, PPTX, XLSX: zip + roxmltree |
 | OCR, picture and meaning vectors | rapidocr, llama.cpp servers | the same llama.cpp servers over HTTP (Juno already owns them); OCR via ONNX Runtime (`ort`) |
 | Ask Juno providers | httpx | reqwest (blocking client on worker threads) |
 | MCP server | Python stdio JSON-RPC | the same protocol, `juno-rs --mcp` |
@@ -37,8 +37,17 @@ Each milestone ends with a parity check against the Python app on the benchmark 
    worker thread. `juno --snapshot DIR` draws every state in both themes; `juno --measure FILE` times start-up.
    Still to come in later milestones: filter chips, the shell's file icons and picture thumbnails, query words
    highlighted in the preview, the Ask and Settings buttons.
-3. **Indexing.** Folder walk, change detection (`files` mtime/size), text extraction per type, `segments` + `fts`
-   writes, "only new files" folders, the watcher. Writes the same schema; Python can read what Rust indexed.
+3. **Indexing (done: names and text).** `juno-core::indexer` (`juno-rs index`) does layers 1 and 2 of
+   `Index.update`: the folder walk with the same skip rules, change detection, names first, then the text of new and
+   changed files read on worker threads (one MuPDF context per thread) and written in order: the same rows, location
+   JSON, search text with its header line, and "pending" layer rows for scanned PDF pages, so the Python app carries on
+   with OCR, vectors, pictures and PDF tables. "Only new files" folders, the OCR switch, stale folders and the header
+   signature refresh are ported too.
+   Parity: `rust/parity/index_parity.py` indexes a folder with both and compares every row, then each updates the
+   other's index (nothing to re-read). Identical on corpus_medium, mcp_lite and mcp_scale (4,351 files, 15,400
+   passages). Speed on mcp_scale (2,670 files, warm disk cache, median of 3): first index 1.6 s against 8.8 s;
+   a check with nothing changed 0.12 s for both (the folder walk).
+   Still to come: the folder watcher (milestone 6, with the tray app's background work).
 4. **Meaning search.** llama.cpp embedding server start/stop (`juno/runtime.py`), vectors, the semantic list and
    hybrid fusion, picture vectors.
 5. **Ask Juno.** Providers (local server, Claude and ChatGPT subscriptions, API keys), retrieval (`juno/rag.py`),
@@ -46,6 +55,14 @@ Each milestone ends with a parity check against the Python app on the benchmark 
 6. **Everything else.** Settings pages, first-run setup, model downloads, MCP server, code search, OCR and picture
    layers, start at sign-in.
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
+
+## Building
+
+`rust\cargo.cmd build --release` (not plain `cargo`): MuPDF is compiled from C by mupdf-sys, which needs the Visual
+Studio 2022 build tools (`cargo.cmd` finds them with vswhere and loads their environment, and pins the v143 toolset)
+and libclang for its bindings (`rust\.tools\libclang\libclang.dll`, taken from the `libclang` package on PyPI;
+not committed: `pip download libclang` and copy `clang\native\libclang.dll` there). The first build takes a few
+minutes; later builds reuse the compiled MuPDF.
 
 ## Rules
 

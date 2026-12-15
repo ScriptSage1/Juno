@@ -29,6 +29,12 @@ pub struct Settings {
     pub theme: String,
     /// The shortcut that opens the panel, as Settings shows it ('Ctrl+Alt+L').
     pub hotkey: String,
+    /// Read text in pictures, videos and scanned PDF pages (the OCR layer).
+    pub ocr_enabled: bool,
+    /// AI-written passage contexts (contextual_chunks): the Rust indexer leaves an index with them to Python for now.
+    pub contextual_chunks: bool,
+    /// Folders tracked as "only new files from now on": folder → epoch seconds.
+    pub folder_since: Vec<(String, f64)>,
 }
 
 impl Settings {
@@ -50,6 +56,13 @@ impl Settings {
             tracked_folders,
             theme: text("theme", "system"),
             hotkey: text("hotkey", if cfg!(target_os = "macos") { "Alt+Space" } else { "Ctrl+Alt+L" }),
+            ocr_enabled: raw.get("ocr_enabled").and_then(Value::as_bool).unwrap_or(true),
+            contextual_chunks: raw.get("contextual_chunks").and_then(Value::as_bool).unwrap_or(false),
+            folder_since: raw
+                .get("folder_since")
+                .and_then(Value::as_object)
+                .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect())
+                .unwrap_or_default(),
         }
     }
 
