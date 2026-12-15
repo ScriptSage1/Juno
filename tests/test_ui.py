@@ -57,6 +57,31 @@ class SearchViewTests(unittest.TestCase):
         return [value for kind, value in self.view.list.items if kind == 'header'] + \
                [value.get('title') for kind, value in self.view.list.items if kind == 'row']
 
+    def test_file_type_icons_are_fetched_ahead_only_while_hidden(self):
+        from juno import ui
+        (self.folder / 'notes.md').write_text('pilot notes', encoding='utf-8')
+        self.win.index.update()
+        types = self.win.index.file_types()
+        self.assertEqual(types[0][0], '.txt')  # the commonest type first
+        self.assertEqual({suffix for suffix, _ in types}, {'.txt', '.md'})
+        self.assertTrue(all(Path(path).suffix == suffix for suffix, path in types))
+        dpr = ui.screen_dpr()
+        keys = [('type', suffix, size, dpr) for suffix, _ in types for size in ui.FileIcons.SIZES]
+        with mock.patch.dict(ui.FileIcons.cache, clear=True):
+            hidden = [False]
+            ui.FileIcons.warm(types, lambda: hidden[0])
+            deadline = time.monotonic() + 0.3
+            while time.monotonic() < deadline:
+                _APP.processEvents()
+                time.sleep(0.01)
+            self.assertFalse(any(key in ui.FileIcons.cache for key in keys))  # the panel is open: nothing fetched
+            hidden[0] = True
+            deadline = time.monotonic() + 10
+            while not all(key in ui.FileIcons.cache for key in keys) and time.monotonic() < deadline:
+                _APP.processEvents()
+                time.sleep(0.01)
+            self.assertTrue(all(key in ui.FileIcons.cache for key in keys))
+
     def test_settings_lists_ai_tools_and_their_calls(self):
         from juno import mcp_server, ui
         home, view = self.win.settings.home, self.win.settings_view

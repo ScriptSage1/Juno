@@ -1302,6 +1302,21 @@ class Index:
             con.execute('INSERT OR REPLACE INTO meta VALUES(?,?)', ('vectors_version', str(time.time())))
 
     # ------------------------------------------------------------- layer status
+    def file_types(self, limit=48):
+        """[(suffix, an example path)] for the commonest file types in the index, commonest first. Runs on a worker
+        thread, on its own connection (as layer_status)."""
+        con = connect(self.db_path)
+        try:
+            counts, examples = collections.Counter(), {}
+            for (path,) in con.execute('SELECT path FROM files'):
+                suffix = os.path.splitext(path)[1].lower()
+                if suffix:
+                    counts[suffix] += 1
+                    examples.setdefault(suffix, path)
+            return [(suffix, examples[suffix]) for suffix, _ in counts.most_common(limit)]
+        finally:
+            con.close()
+
     def layer_status(self):
         """{'names', 'text', 'meaning', 'pictures'}: [done, total] for each layer, read from the index."""
         # Its own connection: this runs on a worker thread, and Index.close() (UI thread) must not close a shared

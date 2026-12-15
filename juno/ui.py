@@ -450,6 +450,31 @@ class FileIcons:
             return pixmap
         return cls._type_icon(path, suffix, size, dpr)
 
+    SIZES = (28, 52, 16)  # a result row, the preview, a source row or scope chip
+
+    @classmethod
+    def warm(cls, types, idle):
+        """Ask Windows for the icons of ``types`` ([(suffix, example path)]) ahead of their first showing, one icon
+        per turn of the event loop and only while ``idle()``. The shell takes 6-30 ms for a type's first icon; asked
+        for while results arrived, a page of new types froze the panel for up to ~100 ms."""
+        dpr = screen_dpr()
+        todo = [(path, suffix, size) for suffix, path in types for size in cls.SIZES
+                if ('type', suffix, size, dpr) not in cls.cache]
+
+        def step():
+            if not todo:
+                return
+            if idle():
+                path, suffix, size = todo.pop(0)
+                try:
+                    cls._type_icon(Path(path), suffix, size, dpr)
+                except Exception:
+                    logging.getLogger('juno').debug('Icon warm-up failed for %s', suffix, exc_info=True)
+                QTimer.singleShot(15, step)
+            else:
+                QTimer.singleShot(500, step)  # the panel is open: wait until it is put away
+        step()
+
     @classmethod
     def _type_icon(cls, path, suffix, size, dpr):
         key = ('type', suffix, size, dpr)
@@ -1025,7 +1050,7 @@ class SearchView(QWidget):
             self.generation += 1
             self.show_problem_or_collapse()
             return
-        self.debounce.start(70)
+        self.debounce.start(35)  # a search takes ~1 ms: wait only long enough to skip the keys of a word typed fast
 
     def show_problem_or_collapse(self):
         problem = self.win.problem_state()
@@ -5048,6 +5073,7 @@ class JunoWindow(QWidget):
         self.setFixedSize(W + 2 * M, MAXH + 2 * M)
         if self.glass is not None:
             QTimer.singleShot(1500, self.warm_glass)
+        QTimer.singleShot(2500, self.warm_icons)
 
         self.height_spring = Spring(BAR, 300, 0.86, self._height, precision=0.1)
         self.appear = Spring(0, 420, 0.82, self._appear)
@@ -5394,6 +5420,13 @@ class JunoWindow(QWidget):
         """Juno's other visible top-level windows (popover, menu, tooltip, combo list): excluded from captures too."""
         return [int(w.winId()) for w in QApplication.topLevelWidgets()
                 if w is not self and w.isVisible() and w.testAttribute(Qt.WA_WState_Created)]
+
+    def warm_icons(self):
+        """The file-type icons of what is indexed, fetched while the panel is hidden (FileIcons.warm)."""
+        index = self.index
+        run_job(lambda signals: index.file_types(),
+                lambda types: FileIcons.warm(types, lambda: not self.isVisible()),
+                lambda error: logging.getLogger('juno').debug('Listing file types failed: %s', error))
 
     def warm_glass(self):
         """Lens maps and rim layers for the primary screen, built on the worker ahead of the first showing."""
@@ -5901,6 +5934,8 @@ class JunoWindow(QWidget):
                                                                                         'embedded', 'seconds', 'warnings')})
             self.refresh_status()
             changed = summary['indexed'] + summary['removed'] + summary['errors']
+            if summary['indexed']:
+                self.warm_icons()  # new file types may have come in
             text = (f"Indexed {summary['indexed']} · {summary['unchanged']} unchanged · {summary['removed']} removed"
                     + (f" · {summary['errors']} couldn’t be read" if summary['errors'] else ''))
             if summary['warnings']:
