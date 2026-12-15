@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS segments(id INTEGER PRIMARY KEY, path TEXT, ord INTEG
 CREATE INDEX IF NOT EXISTS segments_path ON segments(path);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, name, tokenize='unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS vectors(segment_id INTEGER PRIMARY KEY, dim INTEGER, vector BLOB);
+-- Small and covering: count(*) over vectors (Juno's status, each time the panel opens) reads it instead of every
+-- vector (16 ms on a 6,000-passage index, growing with the index; 0.01 ms with it).
+CREATE INDEX IF NOT EXISTS vectors_dim ON vectors(dim);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS contexts(key TEXT PRIMARY KEY, signature TEXT, context TEXT);
 CREATE TABLE IF NOT EXISTS pdf_tables(path TEXT PRIMARY KEY, reader TEXT);
@@ -646,14 +649,13 @@ class Index:
 
     # ---------------------------------------------------------------- status
     def status(self):
-        con = connect(self.db_path)
-        try:
-            counts = dict(con.execute('SELECT status, count(*) FROM files GROUP BY status'))
-            meta = dict(con.execute('SELECT key,value FROM meta'))
-            segments = con.execute('SELECT count(*) FROM segments').fetchone()[0]
-            vectors = con.execute('SELECT count(*) FROM vectors').fetchone()[0]
-        finally:
-            con.close()
+        # The panel asks on the UI thread each time it opens: this thread's read connection, not a new one (opening
+        # one runs the schema script, about 3 ms).
+        con = self._reader()
+        counts = dict(con.execute('SELECT status, count(*) FROM files GROUP BY status'))
+        meta = dict(con.execute('SELECT key,value FROM meta'))
+        segments = con.execute('SELECT count(*) FROM segments').fetchone()[0]
+        vectors = con.execute('SELECT count(*) FROM vectors').fetchone()[0]
         roots = self.roots()
         return {'folders': len(roots), 'missing': [str(r) for r in roots if not r.is_dir()],
                 'root_exists': any(r.is_dir() for r in roots), 'initialized': bool(meta.get('last_indexed')),
@@ -666,22 +668,14 @@ class Index:
         signature = self.context_signature()
         if not signature:
             return 0
-        con = connect(self.db_path)
-        try:
-            return con.execute('SELECT count(*) FROM contexts WHERE signature=?', (signature,)).fetchone()[0]
-        finally:
-            con.close()
+        return self._reader().execute('SELECT count(*) FROM contexts WHERE signature=?', (signature,)).fetchone()[0]
 
     def folder_stats(self):
         """{root: {'files': searchable, 'skipped': unsupported or failed, 'pending': text not read yet, 'full': fully
         indexed (or being read), 'older': found by name only (status 'skipped', a folder tracked as "only new")}} for each
         tracked folder. Pending and older files are findable by name, so they count among the searchable ones too:
         files = full + older."""
-        con = connect(self.db_path)
-        try:
-            rows = list(con.execute('SELECT root, status, count(*) FROM files GROUP BY root, status'))
-        finally:
-            con.close()
+        rows = list(self._reader().execute('SELECT root, status, count(*) FROM files GROUP BY root, status'))
         stats = {str(root): {'files': 0, 'skipped': 0, 'pending': 0, 'full': 0, 'older': 0} for root in self.roots()}
         for root, status, count in rows:
             if root in stats:
@@ -1310,6 +1304,8 @@ class Index:
     # ------------------------------------------------------------- layer status
     def layer_status(self):
         """{'names', 'text', 'meaning', 'pictures'}: [done, total] for each layer, read from the index."""
+        # Its own connection: this runs on a worker thread, and Index.close() (UI thread) must not close a shared
+        # read connection under a query in flight.
         con = connect(self.db_path)
         try:
             return self._layer_counts(con)

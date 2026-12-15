@@ -4,6 +4,7 @@ Search · Ask Juno · Knowledge · Settings live in one panel that springs open
 from a single search bar. A global shortcut (default Ctrl+Alt+L) shows/hides
 it; Esc hides it.
 """
+import collections
 import html
 import json
 import logging
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import (QBrush, QColor, QKeySequence, QCursor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QIcon, QLinearGradient,
-                           QPainter, QPainterPath, QPen, QPixmap, QRegion, QShortcut)
+                           QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QRegion, QShortcut)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFileIconProvider, QFrame, QGraphicsOpacityEffect, QHBoxLayout,
                                QKeySequenceEdit, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSpinBox, QStackedWidget,
@@ -363,26 +364,86 @@ def fade_in(widget, duration=0.22, dy=0):
     widget._fade = spring
 
 
+def read_picture(path, side):
+    """A picture decoded at most ``side`` pixels on its longer edge (rotated by its EXIF orientation), as a QImage
+    (null when it cannot be read). Safe on a worker thread: QImage, unlike QPixmap, needs no UI thread. JPEGs are
+    decoded at the reduced size directly, so a 12 MP photo never exists in memory at full size."""
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if size.isValid() and max(size.width(), size.height()) > side:
+        size.scale(QSize(side, side), Qt.KeepAspectRatio)
+        reader.setScaledSize(size)
+    return reader.read()
+
+
 class FileIcons:
-    """High-resolution Windows shell icons (cached per type) and image thumbnails."""
+    """High-resolution Windows shell icons (cached per type) and image thumbnails.
+
+    Pictures are read on a worker thread, once per file, at the size the preview needs (PICTURE_SIDE): reading a
+    phone photo takes 100-200 ms, which on the UI thread froze typing and arrow keys each time a photo was in the
+    results or selected. Until a picture is read its type's icon stands in, and ``ready`` is called when it is."""
     provider = None
     cache = {}
+    PICTURE_SIDE = 1024  # covers the preview (330 × 170 points) up to a 3× screen
+    PICTURES_KEPT = 6  # decoded previews kept (at most ~3 MB each); thumbnails are kept apart and are small
+    pictures = collections.OrderedDict()  # path -> QImage (null: could not be read), most recently used last
+    waiting = {}  # path -> callbacks for a read in flight
 
     @classmethod
-    def get(cls, path, size=28):
+    def picture(cls, path, ready=None):
+        """The decoded preview of a picture (a QImage, null if unreadable), or None while it is being read; then
+        ``ready()`` is called on the UI thread once it is."""
+        key = str(Path(path))  # one spelling of the path, however it was given
+        if key in cls.pictures:
+            cls.pictures.move_to_end(key)
+            return cls.pictures[key]
+        callbacks = cls.waiting.get(key)
+        if callbacks is None:
+            callbacks = cls.waiting[key] = []
+
+            def done(image):
+                cls.pictures[key] = image
+                while len(cls.pictures) > cls.PICTURES_KEPT:
+                    cls.pictures.popitem(last=False)
+                for callback in cls.waiting.pop(key, ()):
+                    try:
+                        callback()
+                    except RuntimeError:  # its widget was deleted meanwhile
+                        pass
+                    except Exception:  # one failing callback must not keep the others from their picture
+                        logging.getLogger('juno').exception('Showing a picture failed')
+
+            run_job(lambda signals: read_picture(key, cls.PICTURE_SIDE), done,
+                    lambda error: done(QImage()))
+        if ready is not None:
+            callbacks.append(ready)
+        return None
+
+    @classmethod
+    def get(cls, path, size=28, ready=None):
         path = Path(path)
         suffix = path.suffix.lower()
         dpr = screen_dpr()  # exactly the screen's ratio: no resampling when drawn
-        if suffix in IMAGE_SUFFIXES and path.is_file():
+        if suffix in IMAGE_SUFFIXES:
             key = ('thumb', str(path), size, dpr)
-            if key not in cls.cache:
-                pixmap = QPixmap(str(path))
-                if not pixmap.isNull():
-                    side = int(round(size * dpr))
-                    pixmap = pixmap.scaled(side, side, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-                    pixmap.setDevicePixelRatio(dpr)
-                cls.cache[key] = pixmap
-            return cls.cache[key]
+            if key in cls.cache:
+                return cls.cache[key]
+            image = cls.picture(path, ready)
+            if image is None:
+                return cls._type_icon(path, suffix, size, dpr)  # for now: the thumbnail is on its way
+            if image.isNull():
+                pixmap = cls._type_icon(path, suffix, size, dpr)
+            else:
+                side = int(round(size * dpr))
+                pixmap = QPixmap.fromImage(image.scaled(side, side, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+                pixmap.setDevicePixelRatio(dpr)
+            cls.cache[key] = pixmap
+            return pixmap
+        return cls._type_icon(path, suffix, size, dpr)
+
+    @classmethod
+    def _type_icon(cls, path, suffix, size, dpr):
         key = ('type', suffix, size, dpr)
         if key not in cls.cache:
             from PySide6.QtCore import QFileInfo
@@ -712,6 +773,7 @@ class EmptyState(QWidget):
         while self.buttons.count():
             item = self.buttons.takeAt(0)
             if item.widget():
+                item.widget().hide()  # out of the layout it would keep its size until deleted: never paint it again
                 item.widget().deleteLater()
 
     def show_state(self, title, text, actions=(), art='search'):
@@ -724,6 +786,7 @@ class EmptyState(QWidget):
         while self.buttons.count():
             item = self.buttons.takeAt(0)
             if item.widget():
+                item.widget().hide()  # out of the layout it would keep its size until deleted: never paint it again
                 item.widget().deleteLater()
         for number, (caption, slot) in enumerate(actions):
             self.buttons.addWidget(button(caption, slot, 'primary' if number == 0 else None))
@@ -1009,8 +1072,17 @@ class SearchView(QWidget):
         items, seen = [], set()
         results = [r for r in results if not (r['path'] in seen or seen.add(r['path']))]
 
+        def thumbnail_ready():  # a picture in the list has been read: draw its thumbnail in place of its type icon
+            if generation != self.generation:
+                return
+            for kind, value in self.list.items:
+                if kind == 'row' and value.get('kind_row') == 'file':
+                    value['pixmap'] = FileIcons.get(value['path'])
+            self.list.update()
+
         def row(result):
-            return ('row', dict(result, kind_row='file', muted=bool(result.get('weak')), title=result['filename'], pixmap=FileIcons.get(result['path']),
+            return ('row', dict(result, kind_row='file', muted=bool(result.get('weak')), title=result['filename'],
+                                pixmap=FileIcons.get(result['path'], ready=thumbnail_ready),
                                 rounded=Path(result['path']).suffix.lower() in IMAGE_SUFFIXES,
                                 subtitle=result_subtitle(result), right=result.get('folder', '')))
         shown_strong = [r for r in results if not r.get('weak')]
@@ -1076,15 +1148,22 @@ class SearchView(QWidget):
         for widget in (self.open_button, self.reveal_button, self.ask_button):
             widget.setVisible(True)
         absolute = Path(item['path'])
-        self.big_icon.setPixmap(FileIcons.get(absolute, 52))
+        self.big_icon.setPixmap(FileIcons.get(
+            absolute, 52, ready=lambda: self.list.item() is item and self.big_icon.setPixmap(FileIcons.get(absolute, 52))))
         self.set_title(item['filename'])
         size = item.get('size') or 0
         nice = f'{size / 1024:.0f} KB' if size >= 1024 else f'{size} bytes'
         self.p_meta.setText(' · '.join(part for part in (item['file_type'].upper(), nice, item['location'], f"modified {item['modified']}") if part))
         if Path(item['path']).suffix.lower() in IMAGE_SUFFIXES and absolute.is_file():
-            pixmap = QPixmap(str(absolute))
-            if not pixmap.isNull():
-                self.show_image(pixmap, 150)
+            self.image.hide()
+            self.image_source = None
+
+            def show_picture():  # read on a worker thread (FileIcons.picture); shown when ready if still selected
+                image = FileIcons.picture(absolute)
+                if self.list.item() is item and image is not None and not image.isNull():
+                    self.show_image(QPixmap.fromImage(image), 150)
+            if FileIcons.picture(absolute, show_picture) is not None:
+                show_picture()
         elif Path(item['path']).suffix.lower() in VIDEO_SUFFIXES and absolute.is_file():
             self.image.hide()
             self.image_source = None
@@ -1493,7 +1572,7 @@ class SourceRow(QFrame):
         top = QHBoxLayout()
         top.setSpacing(8)
         art = QLabel()
-        art.setPixmap(FileIcons.get(self.path, 16))
+        art.setPixmap(FileIcons.get(self.path, 16, ready=lambda: art.setPixmap(FileIcons.get(self.path, 16))))
         top.addWidget(art)
         name = label(items[0].get('filename') or Path(self.path).name, 'name')
         name.setToolTip(self.path)
@@ -2052,7 +2131,8 @@ class AskView(QWidget):
         self.scope = path
         name = Path(path).name
         self.scope_chip.setText(f'Only from: {name}   ✕')
-        self.scope_chip.setIcon(QIcon(FileIcons.get(path, 16)))
+        self.scope_chip.setIcon(QIcon(FileIcons.get(
+            path, 16, ready=lambda: self.scope == path and self.scope_chip.setIcon(QIcon(FileIcons.get(path, 16))))))
         self.scope_chip.show()
         fade_in(self.scope_chip)
         self.win.search.setPlaceholderText(f'Ask about {name}…')
