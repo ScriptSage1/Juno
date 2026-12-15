@@ -1,0 +1,13 @@
+[package]
+name = "juno-cli"
+description = "Command-line access to juno-core (search now; indexing and the MCP server as they are ported)"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "juno-rs"
+path = "src/main.rs"
+
+[dependencies]
+juno-core = { path = "../juno-core" }
+serde_json = "1"

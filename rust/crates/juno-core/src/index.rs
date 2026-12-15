@@ -1,0 +1,338 @@
+//! The index file (index.sqlite, schema version 3, shared with the Python app) and keyword search over it.
+//! A port of Index.search, _keyword, _phrases, _fuse, _rows and _place in juno/index.py (keyword mode; meaning search
+//! joins in milestone 4).
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{params, Connection, OpenFlags};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::location::location_label;
+use crate::settings::Settings;
+use crate::text::{is_confident, snippet, tokens, variants, QueryProfile};
+
+pub const RRF_K: f64 = 60.0;
+/// Per identifier a passage contains exactly; fused RRF scores stay below 2 / RRF_K.
+pub const PHRASE_BOOST: f64 = 1.0;
+const SEARCH_SQL: &str = "SELECT rowid, bm25(fts, 1.0, 2.5) FROM fts WHERE fts MATCH ?1 ORDER BY bm25(fts, 1.0, 2.5) LIMIT ?2";
+
+#[derive(Debug, Clone)]
+pub struct SearchOptions {
+    pub limit: usize,
+    pub per_file: usize,
+    pub include_weak: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        SearchOptions { limit: 10, per_file: 2, include_weak: false }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchResult {
+    pub segment_id: i64,
+    pub path: String,
+    pub filename: String,
+    pub folder: String,
+    pub kind: String,
+    pub file_type: String,
+    pub location: String,
+    pub snippet: String,
+    pub score: f64,
+    pub keyword_rank: Option<usize>,
+    pub size: i64,
+    pub modified: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub weak: bool,
+    /// The passage's place in its file (page, line, slide, …), as stored, merged into the result as Python does.
+    #[serde(flatten)]
+    pub loc: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Fused {
+    score: f64,
+    keyword_rank: Option<usize>,
+}
+
+struct Row {
+    path: String,
+    kind: String,
+    text: String,
+    location: String,
+    size: i64,
+    mtime_ns: i64,
+    seen: String,
+}
+
+pub struct Index {
+    con: Connection,
+    roots: Vec<PathBuf>,
+}
+
+#[derive(Debug)]
+pub enum IndexError {
+    Missing(PathBuf),
+    Sqlite(rusqlite::Error),
+}
+
+impl std::fmt::Display for IndexError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IndexError::Missing(path) => write!(f, "No index at {} yet: index a folder first", path.display()),
+            IndexError::Sqlite(error) => write!(f, "The index could not be read: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for IndexError {}
+
+impl From<rusqlite::Error> for IndexError {
+    fn from(error: rusqlite::Error) -> Self {
+        IndexError::Sqlite(error)
+    }
+}
+
+/// Python's os.path.normcase: case and separators folded on Windows, unchanged elsewhere.
+fn normcase(path: &str) -> String {
+    if cfg!(windows) { path.replace('/', "\\").to_lowercase() } else { path.to_string() }
+}
+
+/// Python's os.path.realpath, without Windows' \\?\ prefix; a path that cannot be resolved stays as given.
+fn realpath(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+impl Index {
+    /// Opens the index read-only (query_only), next to the Python app, which may be writing it.
+    pub fn open(settings: &Settings) -> Result<Index, IndexError> {
+        let db = settings.db_path();
+        if !db.is_file() {
+            return Err(IndexError::Missing(db));
+        }
+        let con = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        con.busy_timeout(Duration::from_secs(30))?;
+        con.pragma_update(None, "query_only", true)?;
+        let roots = settings.tracked_folders.iter().map(|f| realpath(f)).collect();
+        Ok(Index { con, roots })
+    }
+
+    /// (root, display folder) of an indexed file, or None when no tracked folder holds it.
+    fn place(&self, path: &str) -> Option<String> {
+        let lowered = normcase(path);
+        let sep = if cfg!(windows) { '\\' } else { '/' };
+        let root = self.roots.iter().find(|r| {
+            let r = normcase(&r.to_string_lossy());
+            lowered == r || lowered.starts_with(&format!("{}{sep}", r.trim_end_matches(sep)))
+        })?;
+        let parent = Path::new(path).parent().unwrap_or(Path::new(""));
+        let parent_parts: Vec<Component> = parent.components().collect();
+        let root_len = root.components().count();
+        let mut parts = vec![root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()];
+        if parent_parts.len() > root_len {
+            parts.extend(parent_parts[root_len..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned()));
+        }
+        Some(parts.join(" › "))
+    }
+
+    fn ranked(&self, matching: &str, pool: usize) -> Vec<(i64, f64)> {
+        let Ok(mut statement) = self.con.prepare_cached(SEARCH_SQL) else { return vec![] };
+        let rows = statement.query_map(params![matching, pool as i64], |row| Ok((row.get::<_, i64>(0)?, -row.get::<_, f64>(1)?)));
+        match rows {
+            Ok(rows) => rows.collect::<Result<Vec<_>, _>>().unwrap_or_default(), // a query FTS can't parse: nothing
+            Err(_) => vec![],
+        }
+    }
+
+    /// Whole words (and simple singulars) first; then 3+ letter prefixes so results appear while typing.
+    fn keyword(&self, query: &str, pool: usize) -> Vec<(i64, f64)> {
+        let toks = tokens(query);
+        if toks.is_empty() {
+            return vec![];
+        }
+        let mut forms: Vec<String> = vec![];
+        for token in &toks {
+            for v in variants(token) {
+                if !forms.contains(&v) {
+                    forms.push(v);
+                }
+            }
+        }
+        let quoted: Vec<String> = forms.iter().map(|v| format!("\"{}\"", v.replace('"', "\"\""))).collect();
+        let exact = quoted.join(" OR ");
+        let prefix = quoted
+            .iter()
+            .zip(&forms)
+            .filter(|(_, v)| v.chars().count() >= 3)
+            .map(|(q, _)| format!("{q}*"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let mut ranked = self.ranked(&exact, pool);
+        if !prefix.is_empty() && ranked.len() < pool {
+            let seen: std::collections::HashSet<i64> = ranked.iter().map(|(id, _)| *id).collect();
+            let more: Vec<(i64, f64)> =
+                self.ranked(&prefix, pool).into_iter().filter(|(id, _)| !seen.contains(id)).take(pool - ranked.len()).collect();
+            ranked.extend(more);
+        }
+        ranked
+    }
+
+    /// For each identifier or date in the query, the passages that contain it as a phrase (its pieces adjacent and in
+    /// order, in any of its written forms), best BM25 first.
+    fn phrases(&self, profile: &QueryProfile, pool: usize) -> Vec<Vec<(i64, f64)>> {
+        let mut lists = vec![];
+        for (number, forms) in profile.identifiers.iter().enumerate() {
+            let phrases: Vec<String> = forms.iter().map(|f| format!("\"{}\"", f.join(" "))).collect();
+            let mut matches = vec![phrases.join(" OR ")];
+            if profile.typing == Some(number) {
+                // being typed: its last piece may be a prefix; whole matches stay ahead (they are in both lists)
+                matches.push(phrases.iter().map(|p| format!("{p} *")).collect::<Vec<_>>().join(" OR "));
+            }
+            for m in matches {
+                lists.push(self.ranked(&m, pool));
+            }
+        }
+        lists
+    }
+
+    /// Reciprocal-rank fusion: [(segment_id, info)] best first. Each identifier a passage contains lifts it above
+    /// every passage that contains fewer. Ties keep the order passages were first met in (as Python's dict and sort).
+    fn fuse(keyword: &[(i64, f64)], phrases: &[Vec<(i64, f64)>]) -> Vec<(i64, Fused)> {
+        let mut order: Vec<(i64, Fused)> = vec![];
+        let mut at: HashMap<i64, usize> = HashMap::new();
+        let mut entry = |id: i64, order: &mut Vec<(i64, Fused)>| -> usize {
+            *at.entry(id).or_insert_with(|| {
+                order.push((id, Fused::default()));
+                order.len() - 1
+            })
+        };
+        for (rank, (id, _)) in keyword.iter().enumerate() {
+            let i = entry(*id, &mut order);
+            order[i].1.score += 1.0 / (RRF_K + rank as f64 + 1.0);
+            order[i].1.keyword_rank = Some(rank + 1);
+        }
+        for ranked in phrases {
+            for (rank, (id, _)) in ranked.iter().enumerate() {
+                let i = entry(*id, &mut order);
+                order[i].1.score += PHRASE_BOOST + 1.0 / (RRF_K + rank as f64 + 1.0);
+            }
+        }
+        order.sort_by(|a, b| b.1.score.partial_cmp(&a.1.score).unwrap_or(std::cmp::Ordering::Equal));
+        order
+    }
+
+    fn rows(&self, ids: &[i64]) -> rusqlite::Result<HashMap<i64, Row>> {
+        let mut statement = self.con.prepare_cached(
+            "SELECT s.id, s.path, s.kind, s.text, s.location, f.size, f.mtime_ns, x.text, x.name FROM segments s \
+             JOIN files f ON f.path = s.path LEFT JOIN fts x ON x.rowid = s.id WHERE s.id IN (SELECT value FROM json_each(?1))",
+        )?;
+        let ids = serde_json::to_string(ids).unwrap();
+        let rows = statement.query_map([ids], |r| {
+            let (x_text, x_name): (Option<String>, Option<String>) = (r.get(7)?, r.get(8)?);
+            let text: String = r.get::<_, Option<String>>(3)?.unwrap_or_default();
+            let seen = [x_text, x_name].into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n");
+            Ok((
+                r.get::<_, i64>(0)?,
+                Row {
+                    path: r.get(1)?,
+                    kind: r.get(2)?,
+                    seen: if seen.is_empty() { text.clone() } else { seen },
+                    text,
+                    location: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    size: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                    mtime_ns: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                },
+            ))
+        })?;
+        rows.collect()
+    }
+
+    /// Ranked keyword results across the tracked folders: confident matches only, then (with include_weak) the weaker
+    /// ones, each file at most ``per_file`` times, ``limit`` in all.
+    pub fn search(&self, query: &str, options: &SearchOptions) -> Result<Vec<SearchResult>, IndexError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(vec![]);
+        }
+        let limit = options.limit.clamp(1, 50);
+        let pool = (limit * 4).max(40);
+        let profile = QueryProfile::new(query);
+        let keyword = self.keyword(query, pool);
+        let phrases = self.phrases(&profile, pool);
+        let ordered = Self::fuse(&keyword, &phrases);
+        let ids: Vec<i64> = ordered.iter().map(|(id, _)| *id).collect();
+        let rows = self.rows(&ids)?;
+        let toks = tokens(query);
+
+        let make = |id: i64, info: &Fused, row: &Row, folder: String, weak: bool| -> SearchResult {
+            let loc: Map<String, Value> = serde_json::from_str(if row.location.is_empty() { "{}" } else { &row.location })
+                .ok()
+                .and_then(|v: Value| v.as_object().cloned())
+                .unwrap_or_default();
+            let path = Path::new(&row.path);
+            SearchResult {
+                segment_id: id,
+                path: row.path.clone(),
+                filename: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                folder,
+                kind: row.kind.clone(),
+                file_type: path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(),
+                location: location_label(&row.kind, &loc),
+                snippet: if row.kind == "picture" { String::new() } else { snippet(&row.text, &toks, 240) },
+                score: (info.score * 1e5).round() / 1e5,
+                keyword_rank: info.keyword_rank,
+                size: row.size,
+                modified: modified(row.mtime_ns),
+                weak,
+                loc,
+            }
+        };
+
+        let mut results = vec![];
+        let mut weak = vec![];
+        let mut per: HashMap<&str, usize> = HashMap::new();
+        for (id, info) in &ordered {
+            let Some(row) = rows.get(id) else { continue };
+            let Some(folder) = self.place(&row.path) else { continue };
+            if !is_confident(&profile, &row.seen, &row.kind) {
+                if options.include_weak {
+                    weak.push((*id, info, row, folder));
+                }
+                continue;
+            }
+            let count = per.entry(row.path.as_str()).or_insert(0);
+            if *count >= options.per_file {
+                continue;
+            }
+            *count += 1;
+            results.push(make(*id, info, row, folder, false));
+            if results.len() >= limit {
+                break;
+            }
+        }
+        for (id, info, row, folder) in weak {
+            // weaker matches after every confident one
+            if results.len() >= limit {
+                break;
+            }
+            let count = per.entry(row.path.as_str()).or_insert(0);
+            if *count >= options.per_file {
+                continue;
+            }
+            *count += 1;
+            results.push(make(id, info, row, folder, true));
+        }
+        Ok(results)
+    }
+}
+
+/// '%Y-%m-%d %H:%M' in local time, as the Python app shows it.
+fn modified(mtime_ns: i64) -> String {
+    use chrono::{Local, TimeZone};
+    let seconds = mtime_ns.div_euclid(1_000_000_000);
+    Local.timestamp_opt(seconds, 0).single().map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+}

@@ -1,0 +1,15 @@
+[package]
+name = "juno-core"
+description = "Juno's search core: the index, keyword search and its rules, shared by the app, the CLI and the MCP server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+unicode-normalization = "0.1"
+caseless = "0.2"
+chrono = "0.4"
+dunce = "1"
