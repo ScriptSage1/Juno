@@ -17,8 +17,11 @@ pub mod runtime;
 pub mod location;
 pub mod mcp;
 pub mod settings;
+pub mod shortcut;
+pub mod startup;
 pub mod text;
+pub mod watcher;
 
 pub use index::{Excerpt, Index, SearchOptions, SearchResult};
-pub use indexer::{update, Progress, Summary};
+pub use indexer::{update, update_with, Progress, Summary};
 pub use settings::{data_home, Settings};

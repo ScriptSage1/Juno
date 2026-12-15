@@ -1,0 +1,127 @@
+//! Start Juno when the user signs in to Windows: Juno.lnk in the Startup folder (juno/startup.py).
+//!
+//! A shortcut (rather than a Run registry value) can set the working folder and needs no administrator rights. It
+//! starts juno.exe with --startup: hidden in the tray, and after TASK_DELAY the index catches up with what changed
+//! while Juno was not running. The Python app writes the same Juno.lnk (pointing at its own Python), so turning this
+//! on replaces the Python app's sign-in shortcut and the other way round: one Juno starts at sign-in.
+//!
+//! Not ported yet (packaging, milestone 7): the macOS LaunchAgent, the Start menu shortcut, the notification app ID,
+//! the relaunch from a packaged app's redirected AppData, and the Alfred.lnk migration.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::shortcut::{self, Link, SW_SHOWMINNOACTIVE};
+
+pub const NAME: &str = "Juno.lnk";
+/// Windows and the drivers get a moment after sign-in before the catch-up starts.
+pub const TASK_DELAY: Duration = Duration::from_millis(15000);
+pub const FLAG: &str = "--startup";
+const DESCRIPTION: &str = "Juno (starts hidden in the tray)";
+
+pub fn startup_folder() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default()
+    });
+    base.join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("Startup")
+}
+
+/// The program a shortcut starts: juno.exe (this program, or the one beside juno-rs.exe).
+pub fn program() -> PathBuf {
+    let me = std::env::current_exe().unwrap_or_default();
+    let name = if cfg!(windows) { "juno.exe" } else { "juno" };
+    if me.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) {
+        return me;
+    }
+    me.with_file_name(name)
+}
+
+/// The shortcut Juno writes: the program, --startup, its folder as the working folder, its icon, minimised.
+pub fn wanted() -> Link {
+    let program = program();
+    let folder = program.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let target = program.to_string_lossy().into_owned();
+    Link { target: target.clone(), arguments: FLAG.into(), workdir: folder, icon: target, icon_index: 0, show: SW_SHOWMINNOACTIVE, description: DESCRIPTION.into() }
+}
+
+fn link_path(folder: Option<&Path>) -> PathBuf {
+    folder.map(Path::to_path_buf).unwrap_or_else(startup_folder).join(NAME)
+}
+
+/// True when a shortcut starts this Juno (the Python app's test: the same program and working folder).
+fn points_here(found: &Link) -> bool {
+    let program = program();
+    let folder = program.parent().map(Path::to_path_buf).unwrap_or_default();
+    shortcut::same(&found.target, &program) && shortcut::same(if found.workdir.is_empty() { "." } else { &found.workdir }, &folder)
+}
+
+/// True when the Startup shortcut exists and starts this Juno.
+pub fn enabled(folder: Option<&Path>) -> bool {
+    let link = link_path(folder);
+    link.is_file() && shortcut::read(&link).is_ok_and(|found| points_here(&found))
+}
+
+/// Turns start-at-sign-in on. Returns the shortcut's path.
+pub fn enable(folder: Option<&Path>) -> Result<PathBuf, String> {
+    let link = link_path(folder);
+    if let Some(parent) = link.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    shortcut::write(&link, &wanted())?;
+    if !link.is_file() {
+        return Err(format!("Could not create the shortcut {NAME}"));
+    }
+    Ok(link)
+}
+
+/// Turns start-at-sign-in off (whichever Juno the shortcut starts).
+pub fn disable(folder: Option<&Path>) -> Result<(), String> {
+    let link = link_path(folder);
+    if link.is_file() {
+        std::fs::remove_file(&link).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Rewrites the shortcut only when it starts this Juno but is out of date (arguments or icon), so a normal start
+/// writes nothing to the Startup folder. True when it was rewritten.
+pub fn refresh(folder: Option<&Path>) -> Result<bool, String> {
+    let link = link_path(folder);
+    if !link.is_file() {
+        return Ok(false);
+    }
+    let found = shortcut::read(&link)?;
+    let wanted = wanted();
+    if !points_here(&found) || (found.arguments == wanted.arguments && shortcut::same(&found.icon, Path::new(&wanted.icon))) {
+        return Ok(false);
+    }
+    enable(folder)?;
+    Ok(true)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enable_refresh_disable() {
+        let folder = std::env::temp_dir().join(format!("juno-startup-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let at = Some(folder.as_path());
+        assert!(!enabled(at));
+        enable(at).unwrap();
+        assert!(enabled(at));
+        assert!(!refresh(at).unwrap(), "an up-to-date shortcut is left alone");
+        let mut old = shortcut::read(&folder.join(NAME)).unwrap();
+        old.arguments = String::new();
+        shortcut::write(&folder.join(NAME), &old).unwrap();
+        assert!(refresh(at).unwrap(), "an out-of-date one is rewritten");
+        assert_eq!(shortcut::read(&folder.join(NAME)).unwrap().arguments, FLAG);
+        let elsewhere = Link { target: r"C:\Windows\notepad.exe".into(), workdir: r"C:\Windows".into(), ..Link::default() };
+        shortcut::write(&folder.join(NAME), &elsewhere).unwrap();
+        assert!(!enabled(at) && !refresh(at).unwrap(), "another program's shortcut is not ours");
+        disable(at).unwrap();
+        assert!(!folder.join(NAME).exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}

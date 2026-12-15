@@ -4,6 +4,8 @@
 //!   juno-rs batch QUERIES.txt [--weak] [--keyword] [--home DIR]                         one JSON line per query
 //!   juno-rs index [--quiet] [--keyword] [--home DIR]                                     bring the index up to date
 //!   juno-rs code-index FOLDER... [--keyword] [--home DIR]                             build code.sqlite (search_code)
+//!   juno-rs startup [status|enable|disable|refresh] [--folder DIR]                    start Juno at sign-in
+//!   juno-rs shortcut read PATH                                                        what a .lnk starts, as JSON
 //!   juno-rs bench QUERIES.txt [--repeat N] [--hybrid] [--home DIR]                        search time per query
 //!   juno-rs --mcp [--home DIR]                                                         the MCP server on stdin/stdout
 //!   juno-rs ask "question" [--provider KIND] [--model M] [--scope FILE] [--json] [--home DIR]  an answer from the files
@@ -143,13 +145,35 @@ fn run() -> Result<(), String> {
                 files += read;
                 removed += gone;
             }
-            let cancel = std::sync::atomic::AtomicBool::new(false);
             let embedded = match &embedder {
-                Some(embedder) => index.embed_missing(embedder, &cancel, &mut |done, total| eprintln!("learning code {done}/{total}"))?,
+                Some(embedder) => index.embed_missing(embedder, &|| false, &mut |done, total| eprintln!("learning code {done}/{total}"))?,
                 None => 0,
             };
             let seconds = started.elapsed().as_secs_f64();
             println!("{}", serde_json::json!({"files": files, "removed": removed, "embedded": embedded, "seconds": seconds}));
+            Ok(())
+        }
+        "startup" => {
+            // start at sign-in: status | enable | disable | refresh, in the Startup folder or --folder DIR
+            use juno_core::startup;
+            let folder = take_value(&mut args, "--folder").map(PathBuf::from);
+            let at = folder.as_deref();
+            let changed = match args.first().map(String::as_str).unwrap_or("status") {
+                "status" => false,
+                "enable" => startup::enable(at).map(|_| true)?,
+                "disable" => startup::disable(at).map(|_| true)?,
+                "refresh" => startup::refresh(at)?,
+                other => return Err(format!("startup takes status, enable, disable or refresh, not {other}")),
+            };
+            let link = folder.clone().unwrap_or_else(startup::startup_folder).join(startup::NAME);
+            println!("{}", serde_json::json!({"enabled": startup::enabled(at), "changed": changed, "link": link, "program": startup::program()}));
+            Ok(())
+        }
+        "shortcut" => {
+            // shortcut read PATH: what a .lnk starts, as JSON (the parity script's reader)
+            let path = args.get(1).filter(|_| args.first().map(String::as_str) == Some("read")).ok_or("usage: shortcut read PATH")?;
+            let link = juno_core::shortcut::read(std::path::Path::new(path))?;
+            println!("{}", serde_json::to_string(&link).unwrap());
             Ok(())
         }
         "bench" => {

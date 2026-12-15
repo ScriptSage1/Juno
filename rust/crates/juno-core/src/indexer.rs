@@ -82,6 +82,8 @@ pub struct Summary {
     pub threads: usize,
     pub code_files: usize,
     pub code_embedded: usize,
+    /// 'battery' when an automatic run stopped after the text layer to wait for mains power.
+    pub paused: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -114,7 +116,7 @@ pub fn looks_secret(name: &str) -> bool {
     SECRET_SUFFIXES.contains(&suffix(&lowered).as_str()) || SECRET_NAMES.is_match(&lowered)
 }
 
-fn skip_dir(name: &str) -> bool {
+pub(crate) fn skip_dir(name: &str) -> bool {
     name.starts_with('.') || SKIP_DIRS.contains(&name.to_lowercase().as_str())
 }
 
@@ -494,17 +496,57 @@ fn round2(seconds: f64) -> f64 {
 }
 
 /// Threads that read files: all usable CPUs but two (thread_budget in Python).
-fn thread_budget() -> usize {
-    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).max(1)
+/// CPU threads indexing may use: the index_threads setting, else all but two (a quarter of them in the background).
+fn thread_budget(settings: &Settings, background: bool) -> usize {
+    if settings.index_threads > 0 {
+        return settings.index_threads;
+    }
+    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    if background { (cpus / 4).max(1) } else { cpus.saturating_sub(2).max(1) }
 }
+
+/// True only when Windows says the PC runs on battery; unknown counts as mains power (power.on_battery).
+pub fn on_battery() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+        (unsafe { GetSystemPowerStatus(&mut status) }) != 0 && status.ACLineStatus == 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+const BATTERY_NOTE: &str = "On battery: text is searchable; the rest of indexing waits for mains power";
 
 /// Brings the index in ``settings``' data folder up to date with its tracked folders (layers 1 and 2).
 pub fn update(settings: &Settings, embedder: Option<&Embedder>, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<Summary, String> {
+    update_with(settings, embedder, cancel, progress, false)
+}
+
+/// ``background``: an automatic run (the folder watcher, the catch-up at start): a quarter of the CPUs, and on battery
+/// (unless index_on_battery) only names and text are brought up to date; Summary.paused says so.
+pub fn update_with(
+    settings: &Settings,
+    embedder: Option<&Embedder>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Progress),
+    background: bool,
+) -> Result<Summary, String> {
     if settings.contextual_chunks {
         return Err("AI passage contexts are on: this index is still updated by the Juno app".into());
     }
     let started = Instant::now();
-    let mut summary = Summary { threads: thread_budget(), ..Summary::default() };
+    let mut summary = Summary { threads: thread_budget(settings, background), ..Summary::default() };
+    // Past the text layer a run stops when cancelled, or (an automatic run on battery) pauses until mains power.
+    let battery = background && !settings.index_on_battery;
+    let paused = std::cell::Cell::new(false);
+    let stopping = || {
+        if battery && !paused.get() && on_battery() {
+            paused.set(true);
+        }
+        cancel.load(Ordering::Relaxed) || paused.get()
+    };
     std::fs::create_dir_all(&settings.home).map_err(|e| e.to_string())?;
     let mut con = open(&settings.db_path())?;
     let roots = Roots {
@@ -696,22 +738,26 @@ pub fn update(settings: &Settings, embedder: Option<&Embedder>, cancel: &AtomicB
         }
     }
 
-    if let Some(embedder) = embedder.filter(|_| !cancel.load(Ordering::Relaxed)) {
-        summary.embedded += embed_missing(&mut con, embedder, cancel, progress, &mut summary.warnings)?;
+    if let Some(embedder) = embedder.filter(|_| !stopping()) {
+        summary.embedded += embed_missing(&mut con, embedder, &stopping, progress, &mut summary.warnings)?;
         summary.seconds_to_core = Some(round2(started.elapsed().as_secs_f64()));
     }
 
     // The code layer, for AI tools (search_code). Its own database; off: the database is deleted.
     if !settings.code_search {
         code_index::remove(&settings.code_db_path());
-    } else if !cancel.load(Ordering::Relaxed) {
+    } else if !stopping() {
         let keys: Vec<String> = roots.roots.iter().map(|(_, k)| k.clone()).collect();
-        if let Err(error) = update_code(settings, &code_files, &keys, embedder, cancel, progress, &mut summary) {
+        if let Err(error) = update_code(settings, &code_files, &keys, embedder, &stopping, progress, &mut summary) {
             // the code layer is extra: file search must not suffer for it
             summary.warnings.push(format!("Code search could not be updated: {error}"));
         }
     }
 
+    if paused.get() && !cancel.load(Ordering::Relaxed) {
+        summary.paused = Some("battery".into());
+        summary.warnings.push(BATTERY_NOTE.into());
+    }
     let tx = con.transaction().map_err(|e| e.to_string())?;
     set_meta(&tx, "last_indexed", &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
     if !cancel.load(Ordering::Relaxed) {
@@ -731,7 +777,7 @@ fn update_code(
     files: &[(String, Vec<CodeFile>)],
     tracked: &[String],
     embedder: Option<&Embedder>,
-    cancel: &AtomicBool,
+    stopping: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(Progress),
     summary: &mut Summary,
 ) -> Result<(), String> {
@@ -739,17 +785,16 @@ fn update_code(
     index.keep_roots(tracked)?;
     let total = files.iter().map(|(_, f)| f.len()).sum();
     progress(Progress { phase: "reading code", done: 0, total });
-    let stopping = || cancel.load(Ordering::Relaxed);
     for (root, found) in files {
         if stopping() {
             return Ok(());
         }
-        index.update_root(root, found, &stopping)?;
+        index.update_root(root, found, stopping)?;
     }
     summary.code_files = index.files();
     progress(Progress { phase: "reading code", done: total, total });
     if let Some(embedder) = embedder.filter(|_| !stopping()) {
-        let result = index.embed_missing(embedder, cancel, &mut |done, count| progress(Progress { phase: "learning code", done, total: count }));
+        let result = index.embed_missing(embedder, stopping, &mut |done, count| progress(Progress { phase: "learning code", done, total: count }));
         embedder.runtime.release("index", Duration::from_secs(crate::runtime::LINGER_SECONDS));
         summary.code_embedded = result?;
     }
@@ -758,7 +803,7 @@ fn update_code(
 
 /// Embeds passages that have no vector yet, in batches; re-embeds everything after a model change (_embed_missing).
 /// A small job goes through the search server, a larger one to the index server, which exits a minute after.
-fn embed_missing(con: &mut Connection, embedder: &Embedder, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress), warnings: &mut Vec<String>) -> Result<usize, String> {
+fn embed_missing(con: &mut Connection, embedder: &Embedder, stopping: &dyn Fn() -> bool, progress: &mut dyn FnMut(Progress), warnings: &mut Vec<String>) -> Result<usize, String> {
     let signature = crate::index::vector_signature(SIGNATURE);
     let meta = read_meta(con)?;
     if meta.get("embed_signature") != Some(&signature) {
@@ -781,7 +826,7 @@ fn embed_missing(con: &mut Connection, embedder: &Embedder, cancel: &AtomicBool,
     let mut page: std::collections::VecDeque<(i64, String, String)> = Default::default();
     let sql = format!("SELECT s.id, s.path, f.text {missing} AND s.id > ?1 ORDER BY s.id LIMIT ?2");
     let result = loop {
-        if cancel.load(Ordering::Relaxed) {
+        if stopping() {
             break Ok(());
         }
         if page.is_empty() {

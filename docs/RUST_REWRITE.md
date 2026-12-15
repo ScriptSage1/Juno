@@ -110,7 +110,23 @@ Each milestone ends with a parity check against the Python app on the benchmark 
      in all fall back to windows):
      6,429 files and 174,603 chunks identical (text, lines, symbols, calls with lines, keyword rows), also after a
      change, a removal and a new file; 75 vectors at cosine 1.0. Rust builds it in 24.9 s, Python in 78.2 s.
-   - Still to do: folder watcher, start at sign-in, OCR and picture layers and picture vectors, the reranker, model downloads, first-run setup, Settings.
+   - Folder watcher and start at sign-in: done. `juno-core::watcher` is `juno/watcher.py` with one recursive
+     watch per tracked folder (the notify crate, ReadDirectoryChangesW) instead of up to 6,000 registered
+     subfolders, debounced 2 s; changes indexing would never see do not wake it (dot-folders and other skipped
+     folders, dot-files, `~$` lock files, credential-looking names, the data folder, a folder's own times, which
+     change when indexing reads a file in it). The app (`indexing.rs`) catches up 0.7 s after start, or 15 s after
+     sign-in with `juno --startup` (hidden), runs again when the watcher fires, one run at a time; runs are
+     automatic ones (`update_with(.., background)`: a quarter of the CPUs, and on battery only names and text,
+     retried each minute until mains power), with progress in the footer and summaries in `logs\juno-app.log`.
+     `juno-core::shortcut` writes and reads .lnk files through IShellLinkW (no PowerShell), `juno-core::startup`
+     is `juno/startup.py`'s enable/disable/enabled/refresh for juno.exe (`juno-rs startup ...`); the same
+     Juno.lnk as Python's, so one Juno starts at sign-in. Also fixed: the Rust indexer now honours
+     `index_threads`. Parity: `rust/parity/startup_parity.py`: shortcuts written by Python read identically by Rust
+     and Rust's sign-in shortcut by Python, each side counts only its own Juno.lnk, and the app run for real on a
+     scratch folder: one catch-up run, one run per new file, none for a dot-folder or a lock file, new code indexed.
+     Still Python's: the macOS LaunchAgent, the Start menu shortcut, notifications, low priority while hidden, and
+     the Settings switch (with the Settings pages).
+   - Still to do: OCR and picture layers and picture vectors, the reranker, model downloads, first-run setup, Settings.
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 
 ## Building

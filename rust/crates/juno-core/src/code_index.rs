@@ -15,7 +15,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -831,7 +830,7 @@ impl CodeIndexWriter {
     }
 
     /// Vectors for chunks that have none (all of them again after a model change). Returns how many were embedded.
-    pub fn embed_missing(&mut self, embedder: &Embedder, cancel: &AtomicBool, progress: &mut dyn FnMut(usize, usize)) -> Result<usize, String> {
+    pub fn embed_missing(&mut self, embedder: &Embedder, stopping: &dyn Fn() -> bool, progress: &mut dyn FnMut(usize, usize)) -> Result<usize, String> {
         let stored: Option<String> =
             self.con.query_row("SELECT value FROM meta WHERE key='vector_signature'", [], |r| r.get(0)).optional().map_err(err)?;
         let tx = self.con.unchecked_transaction().map_err(err)?;
@@ -863,7 +862,7 @@ impl CodeIndexWriter {
         let batch = EMBED_BATCH.min(if planned == 0 { EMBED_BATCH } else { planned }).max(1);
         let mut done = 0;
         for part in todo.chunks(batch) {
-            if cancel.load(Ordering::Relaxed) {
+            if stopping() {
                 break;
             }
             let texts: Vec<String> = part.iter().map(|(_, _, _, t)| t.clone()).collect();

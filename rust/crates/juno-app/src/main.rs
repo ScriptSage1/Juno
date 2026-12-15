@@ -4,16 +4,19 @@
 //! search server (a thread of its own asks for it, so typing never waits for a server).
 //!
 //!   juno [--home DIR] [--hidden]            run (the panel opens at once unless --hidden)
+//!   juno --startup [--home DIR]             as Windows starts it at sign-in: hidden, and the index catches up after 15 s
 //!   juno --snapshot DIR [--home DIR]        draw each state in both themes to PNG files, then quit
 //!   juno --measure FILE [--home DIR]        write start-up timings to FILE, then quit after a few seconds
 //!   juno --mcp [--home DIR]                 serve search_files, read_passage and search_code to other AI tools (stdio)
 //!
-//! Tab switches the panel between search and Ask Juno (ask.rs).
+//! Tab switches the panel between search and Ask Juno (ask.rs). The index catches up after start and whenever the
+//! tracked folders change (indexing.rs, juno-core's watcher).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 slint::include_modules!();
 
 mod ask;
+mod indexing;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -41,6 +44,8 @@ enum Job {
     /// A query's vector (or why there is none), from the meaning thread.
     Meaning(u64, String, Result<Vec<f32>, String>),
     Excerpt(u64, String, i64),
+    /// An indexing run finished: open the index if it was not there yet, and count its files again.
+    Refresh,
 }
 
 #[derive(Default)]
@@ -62,6 +67,8 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
+    /// An indexing run is reporting in the footer (the file count waits until it is over).
+    static INDEXING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn send(job: Job) {
@@ -77,25 +84,38 @@ fn send(job: Job) {
 /// Runs searches and reads excerpts off the UI thread. When the user types faster than search, only the newest
 /// query is run. ``meaning``: where queries go for their vectors (None: meaning search is off or unavailable).
 fn worker(settings: Settings, jobs: mpsc::Receiver<Job>, meaning: Option<mpsc::Sender<(u64, String)>>, ui: slint::Weak<Panel>) {
-    let index = Index::open(&settings);
-    let status = match &index {
+    let mut index = Index::open(&settings);
+    let count = |index: &Result<Index, _>| match index {
         Ok(index) => {
             let n = index.file_count();
             format!("{n} file{}", if n == 1 { "" } else { "s" })
         }
         Err(_) => String::new(),
     };
+    let status = count(&index);
     let _ = ui.upgrade_in_event_loop(move |ui| ui.set_status(status.into()));
     let options = SearchOptions { limit: LIMIT, include_weak: true, ..SearchOptions::default() };
     let mut latest = 0u64;
     while let Ok(first) = jobs.recv() {
-        let (mut search, mut vector, mut excerpt) = (None, None, None);
+        let (mut search, mut vector, mut excerpt, mut refresh) = (None, None, None, false);
         for job in std::iter::once(first).chain(jobs.try_iter()) {
             match job {
+                Job::Refresh => refresh = true,
                 Job::Search(..) => search = Some(job),
                 Job::Meaning(..) => vector = Some(job),
                 Job::Excerpt(..) => excerpt = Some(job),
             }
+        }
+        if refresh {
+            if index.is_err() {
+                index = Index::open(&settings);
+            }
+            let status = count(&index);
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                if !INDEXING.with(Cell::get) {
+                    ui.set_status(status.into());
+                }
+            });
         }
         if let Some(Job::Search(generation, query)) = search {
             latest = generation;
@@ -703,7 +723,8 @@ fn main() {
     }
     let snapshot = value("--snapshot").map(PathBuf::from);
     let measure = value("--measure").map(PathBuf::from);
-    let hidden = args.iter().any(|a| a == "--hidden");
+    let at_sign_in = args.iter().any(|a| a == juno_core::startup::FLAG);
+    let hidden = at_sign_in || args.iter().any(|a| a == "--hidden");
     let settings = Settings::load(&home);
 
     // Slint's own CPU renderer: it draws the panel's animations at 180+ frames a second in about 35 MB, where the
@@ -981,9 +1002,44 @@ fn main() {
         }
     }));
 
+    // Indexing: a catch-up after start (after a pause at sign-in), then whenever the tracked folders change.
+    let indexing = indexing::Indexing::new(settings.clone(), runtime.clone(), {
+        let weak = ui.as_weak();
+        Box::new(move |line: Option<String>| {
+            let done = line.is_none();
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                INDEXING.with(|i| i.set(!done));
+                match line {
+                    Some(line) => ui.set_status(format!("● {line}").into()),
+                    None => send(Job::Refresh), // on the UI thread, which holds the worker's queue: the file count again
+                }
+            });
+        })
+    });
+    let mut watcher = None;
+    if settings.auto_index && !settings.tracked_folders.is_empty() {
+        let runs = indexing.clone();
+        let mut folders = juno_core::watcher::FolderWatcher::new(juno_core::watcher::DEBOUNCE, &[settings.home.clone()], move || runs.start());
+        for problem in folders.set_roots(&settings.tracked_folders) {
+            eprintln!("{problem}");
+        }
+        watcher = Some(folders);
+    }
+    let catch_up = Timer::default();
+    catch_up.start(TimerMode::SingleShot, if at_sign_in { juno_core::startup::TASK_DELAY } else { Duration::from_millis(700) }, {
+        let runs = indexing.clone();
+        move || runs.start()
+    });
+    if at_sign_in {
+        // keep the sign-in shortcut current (it may point at an older build's arguments or icon)
+        let _ = std::thread::Builder::new().name("sign-in shortcut".into()).spawn(|| juno_core::startup::refresh(None));
+    }
+
     if !hidden {
         show_panel(&ui);
     }
     slint::run_event_loop_until_quit().expect("event loop");
+    indexing.stop();
+    drop(watcher);
         runtime.stop_all(); // the servers this process started
 }

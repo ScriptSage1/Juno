@@ -66,6 +66,10 @@ pub struct Settings {
     pub chats_folder: String,
     /// Code in the tracked folders is indexed for the MCP server's search_code tool.
     pub code_search: bool,
+    /// Watch the tracked folders and index new and changed files automatically.
+    pub auto_index: bool,
+    /// Automatic indexing past the text layer also runs on battery.
+    pub index_on_battery: bool,
 }
 
 impl Settings {
@@ -123,6 +127,8 @@ impl Settings {
             save_chat_history: flag("save_chat_history", true),
             chats_folder: text("chats_folder", ""),
             code_search: flag("code_search", true),
+            auto_index: flag("auto_index", true),
+            index_on_battery: flag("index_on_battery", false),
         }
     }
 
