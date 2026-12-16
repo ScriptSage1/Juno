@@ -76,6 +76,10 @@ pub struct Progress {
     pub total: usize,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Summary {
     pub found: usize,
@@ -83,6 +87,9 @@ pub struct Summary {
     pub unchanged: usize,
     pub skipped: usize,
     pub removed: usize,
+    /// Files older than a folder's "only new files" moment that had been read in full: back to their name only.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub demoted: usize,
     pub indexed: usize,
     pub errors: usize,
     pub embedded: usize,
@@ -614,7 +621,7 @@ pub fn update_with(
         progress(Progress { phase: "scanning", done: 0, total: 0 });
         let found = discover(root);
         let found_code: Vec<&(String, Stat)> = found.iter().filter(|(p, _)| code_index::is_code(p)).collect();
-        let known: HashMap<String, (i64, i64, String)> = con
+        let mut known: HashMap<String, (i64, i64, String)> = con
             .prepare("SELECT path, mtime_ns, size, status FROM files WHERE root=?1")
             .and_then(|mut s| {
                 s.query_map([key], |r| {
@@ -626,16 +633,26 @@ pub fn update_with(
         let present: HashSet<&String> = found.iter().map(|(p, _)| p).collect();
         let removed: Vec<String> = known.keys().filter(|p| !present.contains(p)).cloned().collect();
         delete_files(&mut con, &removed)?;
-        let new: Vec<&(String, Stat)> = found.iter().filter(|(p, _)| !known.contains_key(p)).collect();
 
-        // "Only new files from now on": files already there when the folder was tracked are found by name only.
+        // "Only new files from now on", always: a file saved or created before that moment is found by its name only,
+        // whatever happened before (an index made by an older Juno, a folder switched to "only new" after it was
+        // read). Such a file that was read in full goes back to its name only; it is read once it changes.
         let root_key = canonical(root);
         let since = settings.folder_since.iter().find(|(folder, _)| canonical(Path::new(folder)) == root_key).map(|(_, s)| *s);
+        let older = |p: &str, st: &Stat| since.is_some_and(|s| st.file_time < s) && extract::unsupported_reason(p).is_none();
+        let demoted: Vec<String> = found
+            .iter()
+            .filter(|(p, st)| older(p, st) && known.get(p).is_some_and(|(_, _, status)| status != "skipped"))
+            .map(|(p, _)| p.clone())
+            .collect();
+        delete_files(&mut con, &demoted)?;
+        for path in &demoted {
+            known.remove(path);
+        }
+        summary.demoted += demoted.len();
+        let new: Vec<&(String, Stat)> = found.iter().filter(|(p, _)| !known.contains_key(p)).collect();
+        let skipped: HashSet<&String> = new.iter().filter(|(p, st)| older(p, st)).map(|(p, _)| p).collect();
         let since = since.filter(|s| meta.get(&format!("since_baseline:{key}")) != Some(&python_float(*s)));
-        let skipped: HashSet<&String> = match since {
-            Some(since) => new.iter().filter(|(p, st)| st.file_time < since && extract::unsupported_reason(p).is_none()).map(|(p, _)| p).collect(),
-            None => HashSet::new(),
-        };
 
         let tx = con.transaction().map_err(|e| e.to_string())?;
         for (path, st) in &new {
@@ -666,7 +683,7 @@ pub fn update_with(
 
         let waiting: Vec<(String, String, Stat)> = found
             .iter()
-            .filter(|(p, st)| !skipped.contains(p) && needs_text(p, st, known.get(p), reread_documents))
+            .filter(|(p, st)| !skipped.contains(p) && !older(p, st) && needs_text(p, st, known.get(p), reread_documents))
             .map(|(p, st)| (key.clone(), p.clone(), *st))
             .collect();
         let rereads = waiting.iter().filter(|(_, p, _)| known.contains_key(p)).count();
@@ -677,7 +694,7 @@ pub fn update_with(
         summary.removed += removed.len();
         todo.extend(waiting);
         if settings.code_search {
-            let files = found_code.into_iter().filter(|(p, _)| !skipped.contains(p));
+            let files = found_code.into_iter().filter(|(p, st)| !skipped.contains(p) && !older(p, st));
             code_files.push((key.clone(), files.map(|(p, st)| CodeFile { path: p.clone(), size: st.size as u64, mtime_ns: st.mtime_ns }).collect()));
         }
         progress(Progress { phase: "names", done: found.len(), total: found.len() });
@@ -1465,5 +1482,42 @@ mod tests {
         assert!(looks_secret("server.pem"));
         assert!(looks_secret("my_api-key.txt"));
         assert!(!looks_secret("budget.xlsx"));
+    }
+
+    /// "Only new files" holds always: a file from before that moment that was read in full (an older index, a folder
+    /// switched to "only new" later) goes back to its name only; a file saved after it is read.
+    #[test]
+    fn only_new_files_always() {
+        let base = std::env::temp_dir().join(format!("juno-only-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (home, folder) = (base.join("home"), base.join("files"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("old.txt"), "an old note about pelicans").unwrap();
+        let mut settings = Settings::load(&home);
+        settings.tracked_folders = vec![folder.clone()];
+        settings.embed_enabled = false;
+        settings.code_search = false;
+        let cancel = AtomicBool::new(false);
+        let status = |settings: &Settings, name: &str| -> (String, i64) {
+            let con = open(&settings.db_path()).unwrap();
+            con.query_row("SELECT status, passages FROM files WHERE path LIKE ?1", [format!("%{name}")], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap_or_else(|_| panic!("{name} not indexed"))
+        };
+        // everything included: the old file is read in full
+        update(&settings, None, &cancel, &mut |_| {}).unwrap();
+        assert_eq!(status(&settings, "old.txt").0, "ok");
+        // then "only new files from now on": the old file goes back to its name only, on every later scan too
+        std::thread::sleep(Duration::from_millis(50));
+        settings.folder_since = vec![(folder.to_string_lossy().into_owned(), now())];
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(folder.join("new.txt"), "a new note about herons").unwrap();
+        let summary = update(&settings, None, &cancel, &mut |_| {}).unwrap();
+        assert_eq!(summary.demoted, 1);
+        assert_eq!(status(&settings, "old.txt"), ("skipped".into(), 1));
+        assert_eq!(status(&settings, "new.txt").0, "ok");
+        let summary = update(&settings, None, &cancel, &mut |_| {}).unwrap();
+        assert_eq!((summary.demoted, summary.changed), (0, 0));
+        assert_eq!(status(&settings, "old.txt").0, "skipped");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
