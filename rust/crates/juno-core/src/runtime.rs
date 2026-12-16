@@ -1,12 +1,11 @@
 //! The llama.cpp servers Juno owns: a port of juno/runtime.py for the two embedding roles.
 //!
 //!   search  the text model, 1 slot; on the CPU unless settings' search_on_gpu. Queries and small indexing jobs.
-//!   index   the text model; on the GPU once the graphics check passed, else the CPU. Larger indexing jobs.
+//!   index   the text model; on the GPU once the graphics check passed, else the CPU. Larger indexing jobs, and
+//!           every picture (it then also loads the picture projector, if the memory budget allows).
 //!
 //!   answer  gemma3:4b for Ask Juno (text only): started on the first question, stopped keep_alive_minutes after the
 //!           last answer. Device from settings' device; no vector check, but a failed GPU verdict is respected.
-//!
-//! (Pictures, and the index server's picture projector, stay with the Python app until milestone 6.)
 //!
 //! Servers are shared with the Python app and every other Juno process exactly as Python shares them: the starter
 //! writes JUNO_HOME\run\<role>.json once /health answers; anyone else checks that record's process and /health and
@@ -44,6 +43,7 @@ const SEARCH_CPU_THREADS: usize = 4;
 const GPU_MARGIN_MIB: u64 = 512;
 const MIN_GPU_MIB: u64 = 1024;
 const NEED_MIB: u64 = 512; // the text model, search or index (measured: 0.5 GB)
+const NEED_PICTURES_MIB: u64 = 1640; // the index server with the picture projector (measured: 1.6 GB)
 const GPU_CHECK_COSINE: f64 = 0.995;
 const APP_OVERHEAD_MIB: u64 = 350;
 
@@ -60,6 +60,14 @@ pub const EMBED_TEXT: ModelFile = ModelFile {
     name: "embeddinggemma-2-text-q8_0.gguf",
     size: 303_957_280,
     sha256: "111e84992a0406bacb70d11dddd8874001c783cc56b82c462ec82a2f5b8d08b1",
+};
+
+/// The search model's picture projector (models.FILES['embed-pictures']).
+pub const EMBED_PICTURES: ModelFile = ModelFile {
+    folder: "embeddinggemma-2",
+    name: "embeddinggemma-2-mmproj.gguf",
+    size: 980_895_232,
+    sha256: "74bf65c860d292a1eebafd7ca85b44532a2528f03017f9204fe1695916d2c66f",
 };
 
 /// The answer model on this PC (models.FILES['answer']).
@@ -186,6 +194,14 @@ pub fn find_model(home: &Path) -> Option<PathBuf> {
     find_file(home, &EMBED_TEXT)
 }
 
+/// The picture projector's file (JUNO_PICTURE_MODEL, development only, names one used as it is).
+pub fn find_picture_model(home: &Path) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("JUNO_PICTURE_MODEL").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    find_file(home, &EMBED_PICTURES)
+}
+
 /// The answer model's file (JUNO_ANSWER_MODEL, development only, names one used as it is).
 pub fn find_answer_model(home: &Path) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("JUNO_ANSWER_MODEL").map(PathBuf::from).filter(|p| p.is_file()) {
@@ -219,6 +235,14 @@ pub fn missing_answer(home: &Path) -> Option<String> {
         return Some("The answer model (gemma3:4b) is not downloaded".into());
     }
     None
+}
+
+/// Why search by what pictures show cannot run now, or None.
+pub fn missing_pictures(home: &Path) -> Option<String> {
+    if let Some(reason) = missing(home) {
+        return Some(reason);
+    }
+    find_picture_model(home).is_none().then(|| "The picture part of the search model is not downloaded".into())
 }
 
 /// Why search by meaning cannot run now, or None.
@@ -457,6 +481,10 @@ fn request(agent: &ureq::Agent, port: u16, method: &str, path: &str, payload: Op
     serde_json::from_str(&body).map_err(|_| other("The search engine sent an unreadable answer"))
 }
 
+fn read_marker(agent: &ureq::Agent, port: u16, key: &str) -> Option<String> {
+    request(agent, port, "GET", "/props", None, Some(key), Duration::from_secs(10)).ok()?.get("media_marker")?.as_str().map(String::from)
+}
+
 fn health(agent: &ureq::Agent, port: u16, timeout: Duration) -> bool {
     request(agent, port, "GET", "/health", None, None, timeout).is_ok_and(|v| v["status"] == "ok")
 }
@@ -487,7 +515,7 @@ struct Server {
 }
 
 impl Server {
-    fn start(role: &str, home: &Path, args: Vec<String>, device: &str) -> Result<Server, ServerError> {
+    fn start(role: &str, home: &Path, args: Vec<String>, device: &str, mmproj: bool) -> Result<Server, ServerError> {
         let log_path = folder(home, "logs").join(format!("llama-{role}.log"));
         let mut last = String::new();
         let probe = agent();
@@ -521,9 +549,11 @@ impl Server {
                 }
                 if health(&probe, port, Duration::from_secs(1)) {
                     let pid = child.id();
+                    // the picture marker (random per start) goes in front of every picture
+                    let marker = if mmproj { read_marker(&probe, port, &key) } else { None };
                     let record = json!({
                         "role": role, "pid": pid, "created": process_created(pid), "port": port, "key": key, "build": BUILD,
-                        "model_hash": if role == "answer" { ANSWER.sha256 } else { EMBED_TEXT.sha256 }, "device": device, "mmproj": false, "marker": null,
+                        "model_hash": if role == "answer" { ANSWER.sha256 } else { EMBED_TEXT.sha256 }, "device": device, "mmproj": mmproj, "marker": marker,
                         "owner": std::process::id(), "started_at": now(),
                         "start_seconds": (started.elapsed().as_secs_f64() * 100.0).round() / 100.0,
                     });
@@ -577,6 +607,9 @@ pub struct Client {
     key: String,
     pub pid: u32,
     pub device: String,
+    /// whether the server has the picture projector
+    pub mmproj: bool,
+    marker: Mutex<Option<String>>,
     server: Mutex<Option<Server>>,
     fresh: std::sync::atomic::AtomicBool,
     agent: ureq::Agent,
@@ -590,6 +623,8 @@ impl Client {
             key: record.get("key").and_then(Value::as_str).unwrap_or("").into(),
             pid: record.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32,
             device: record.get("device").and_then(Value::as_str).unwrap_or("cpu").into(),
+            mmproj: record.get("mmproj").and_then(Value::as_bool).unwrap_or(false),
+            marker: Mutex::new(record.get("marker").and_then(Value::as_str).map(String::from)),
             server: Mutex::new(server),
             fresh: true.into(),
             agent: agent(),
@@ -608,6 +643,29 @@ impl Client {
 
     pub fn started_here(&self) -> bool {
         self.server.lock().unwrap().is_some()
+    }
+
+    /// The marker a picture request puts in front of each picture.
+    pub fn marker(&self) -> Option<String> {
+        self.marker.lock().unwrap().clone()
+    }
+
+    /// Reads the picture marker again (after an HTTP 400 for a picture request) and keeps it in this process's record.
+    pub fn refresh_marker(&self) -> Option<String> {
+        let marker = read_marker(&self.agent, self.port, &self.key);
+        *self.marker.lock().unwrap() = marker.clone();
+        if let Some(server) = self.server.lock().unwrap().as_mut() {
+            server.record.insert("marker".into(), marker.clone().map(Value::String).unwrap_or(Value::Null));
+            let _ = write_json(&record_path(&server.home, &server.role), &Value::Object(server.record.clone()));
+        }
+        marker
+    }
+
+    fn usable_for(&self, pictures: bool) -> bool {
+        if pictures && !self.mmproj {
+            return false;
+        }
+        self.usable()
     }
 
     fn usable(&self) -> bool {
@@ -736,6 +794,15 @@ impl Runtime {
         self.answer_context
     }
 
+    /// Whether the memory budget leaves room for the picture projector.
+    fn pictures_fit(&self) -> bool {
+        #[cfg(windows)]
+        if let (Some(percent), Some(total)) = (self.memory_limit_percent, win::total_memory_mib()) {
+            return (total * percent.clamp(5, 100) / 100).saturating_sub(APP_OVERHEAD_MIB) >= NEED_PICTURES_MIB;
+        }
+        true
+    }
+
     fn fit_budget(&self, role: &str) -> Result<(), ServerError> {
         #[cfg(windows)]
         if let (Some(percent), Some(total)) = (self.memory_limit_percent, win::total_memory_mib()) {
@@ -755,7 +822,7 @@ impl Runtime {
     }
 
     /// Command-line arguments for a role (no host, port or key: Server adds those).
-    fn args(&self, role: &str, device: &str) -> Result<Vec<String>, ServerError> {
+    fn args(&self, role: &str, device: &str, mmproj: bool) -> Result<Vec<String>, ServerError> {
         let gpu: Vec<String> = if device != "cpu" {
             vec!["--device".into(), device.into(), "-ngl".into(), "all".into()]
         } else {
@@ -778,7 +845,15 @@ impl Runtime {
         let mut args: Vec<String> = vec!["-m".into(), model.to_string_lossy().into_owned(), "--embedding".into()];
         args.extend(["--no-webui", "--offline", "-b", "2048", "-ub", "2048", "--sleep-idle-seconds"].map(String::from));
         args.push(self.keep_alive_seconds.to_string());
-        args.push("--no-mmproj".into());
+        if mmproj {
+            let projector = find_picture_model(&self.home).ok_or_else(|| other("The picture part of the search model is not downloaded"))?;
+            args.extend(["--mmproj".into(), projector.to_string_lossy().into_owned()]);
+            if device == "cpu" {
+                args.push("--no-mmproj-offload".into());
+            }
+        } else {
+            args.push("--no-mmproj".into());
+        }
         match role {
             "search" => {
                 args.extend(["-c", "2048", "-np", "1"].map(String::from));
@@ -852,22 +927,24 @@ impl Runtime {
     }
 
     /// Starts a server for ``role`` (the caller holds the role's lock). On the GPU only after the graphics check
-    /// passed: the index role runs the check itself the first time; search never waits for it.
-    fn start(&self, role: &str) -> Result<Server, ServerError> {
+    /// passed: the index role runs the check itself the first time; search never waits for it. ``pictures``: with the
+    /// picture projector.
+    fn start(&self, role: &str, pictures: bool) -> Result<Server, ServerError> {
         if self.wants_gpu(role) {
-            let (device, reason) = self.best_gpu(if role == "answer" { ANSWER_NEED_MIB } else { NEED_MIB });
+            let need = if role == "answer" { ANSWER_NEED_MIB } else if pictures { NEED_PICTURES_MIB } else { NEED_MIB };
+            let (device, reason) = self.best_gpu(need);
             match device {
                 Some(device) => match self.gpu_verdict(&device) {
                     None if role == "index" => {
-                        if let Some(server) = self.check_and_start(&device)? {
+                        if let Some(server) = self.check_and_start(&device, pictures)? {
                             return Ok(server);
                         }
                     }
-                    None if role == "answer" => match Server::start(role, &self.home, self.args(role, &device.id)?, &device.id) {
+                    None if role == "answer" => match Server::start(role, &self.home, self.args(role, &device.id, pictures)?, &device.id, pictures) {
                         Ok(server) => return Ok(server),
                         Err(error) => eprintln!("{role} server could not start on the graphics card ({error}); using the CPU"),
                     },
-                    Some(v) if v["passed"].as_bool() == Some(true) => match Server::start(role, &self.home, self.args(role, &device.id)?, &device.id) {
+                    Some(v) if v["passed"].as_bool() == Some(true) => match Server::start(role, &self.home, self.args(role, &device.id, pictures)?, &device.id, pictures) {
                         Ok(server) => return Ok(server),
                         Err(error) => eprintln!("{role} server could not start on the graphics card ({error}); using the CPU"),
                     },
@@ -878,14 +955,14 @@ impl Runtime {
                 }
             }
         }
-        Server::start(role, &self.home, self.args(role, "cpu")?, "cpu")
+        Server::start(role, &self.home, self.args(role, "cpu", pictures)?, "cpu", pictures)
     }
 
     /// The graphics card check (once per build, device, driver and model) on a GPU index server, kept when it passes.
-    fn check_and_start(&self, device: &Device) -> Result<Option<Server>, ServerError> {
+    fn check_and_start(&self, device: &Device, pictures: bool) -> Result<Option<Server>, ServerError> {
         self.report(Some("Preparing the graphics card (once)…"));
         let result = (|| {
-            let server = match Server::start("index", &self.home, self.args("index", &device.id)?, &device.id) {
+            let server = match Server::start("index", &self.home, self.args("index", &device.id, pictures)?, &device.id, pictures) {
                 Ok(server) => server,
                 Err(_) => return Ok(None), // could not start on the card: the CPU this time, the check next time
             };
@@ -902,32 +979,42 @@ impl Runtime {
     /// A live server for ``role``: the one this process already uses, another process's, or a new one. ``fresh``: the
     /// last one failed; find or start another.
     pub fn client(&self, role: &str, fresh: bool) -> Result<Arc<Client>, ServerError> {
+        self.client_for(role, fresh, false)
+    }
+
+    /// As ``client``; ``pictures``: the server must have the picture projector (when the memory budget allows it:
+    /// the caller checks the client's ``mmproj``).
+    pub fn client_for(&self, role: &str, fresh: bool, pictures: bool) -> Result<Arc<Client>, ServerError> {
         if !matches!(role, "search" | "index" | "answer") {
             return Err(other(format!("Unknown server role: {role}")));
         }
         self.fit_budget(role)?;
+        let pictures = pictures && role != "answer" && self.pictures_fit();
         let lock = self.role_lock(role);
         let _held = lock.lock().unwrap();
         self.linger.lock().unwrap().entry(role.into()).and_modify(|g| *g += 1); // cancels a pending linger
         let current = self.clients.lock().unwrap().get(role).cloned();
         if let Some(current) = &current {
-            if !fresh && current.usable() {
+            if !fresh && current.usable_for(pictures) {
                 return Ok(current.clone());
             }
-            if !fresh && current.started_here() {
+            if !fresh && current.started_here() && !current.usable() {
                 self.failed(role, current); // our server ended by itself (a crash)
             }
-            current.stop();
+            current.stop(); // ours, but stopped, failed, or without the projector now needed
         }
         self.clients.lock().unwrap().remove(role);
         let found = {
             let _file = RoleLock::take(&self.home, role)?;
             match live_record(&self.home, role) {
-                Some(record) if current.as_ref().is_none_or(|c| record.get("pid").and_then(Value::as_u64) != Some(c.pid as u64)) => {
+                Some(record)
+                    if (!pictures || record.get("mmproj").and_then(Value::as_bool) == Some(true))
+                        && current.as_ref().is_none_or(|c| record.get("pid").and_then(Value::as_u64) != Some(c.pid as u64)) =>
+                {
                     Client::from_record(role, &record, None)
                 }
                 _ => {
-                    let server = self.start(role)?;
+                    let server = self.start(role, pictures)?;
                     let record = server.record.clone();
                     Client::from_record(role, &record, Some(server))
                 }
@@ -936,6 +1023,31 @@ impl Runtime {
         let found = Arc::new(found);
         self.clients.lock().unwrap().insert(role.into(), found.clone());
         Ok(found)
+    }
+
+    /// POST pictures to the index server (with the picture projector): ``payload`` is made from the server's picture
+    /// marker. On HTTP 400 the marker is read again and the request sent once more; a server that is gone is started
+    /// again once.
+    pub fn call_pictures(&self, path: &str, payload: &dyn Fn(&str) -> Value, timeout: Duration) -> Result<Value, ServerError> {
+        let mut current = self.client_for("index", false, true)?;
+        if !current.mmproj {
+            return Err(other("The memory limit leaves no room for the picture part of the search model"));
+        }
+        let mut refreshed = false;
+        loop {
+            let marker = if refreshed { current.refresh_marker() } else { current.marker() }.unwrap_or_default();
+            match current.post(path, &payload(&marker), timeout) {
+                Err(ServerError::Http { status: 400, .. }) if !refreshed => refreshed = true,
+                Err(ServerError::Gone(error)) => {
+                    eprintln!("llama.cpp index server failed ({error}); starting it again");
+                    self.failed("index", &current);
+                    current = self.client_for("index", true, true)?;
+                    let marker = current.marker().unwrap_or_default();
+                    return current.post(path, &payload(&marker), timeout);
+                }
+                other => return other,
+            }
+        }
     }
 
     /// POST to the role's server; if it is gone, start one again once and repeat the request.

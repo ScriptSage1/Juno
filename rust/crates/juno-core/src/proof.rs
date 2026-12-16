@@ -1,6 +1,6 @@
 //! Proof-first answers: checks a generated answer against the sources the model was given. A port of juno/proof.py
-//! (its docstring explains the method: units, values, lookup, support, citations, verdict). Only the word measure of
-//! support is ported: the reranker (an optional download in Python) joins later, so ``method`` is always 'words'.
+//! (its docstring explains the method: units, values, lookup, support, citations, verdict). Support is measured by
+//! words only (the Python app's optional reranker is not part of the Rust app), so ``method`` is always 'words'.
 //!
 //! Offsets are bytes inside this module; the spans it returns are characters, as Python gives them.
 
@@ -893,7 +893,8 @@ fn found_words(claim_words: &[String], words: &HashSet<String>) -> usize {
 struct Window {
     part: Option<usize>,
     sentence: String,
-    #[allow(dead_code)] // what the reranker reads (it joins later)
+    /// the text around the sentence (Python's reranker reads it; kept so windows match Python's)
+    #[allow(dead_code)]
     text: String,
     found: usize,
 }

@@ -61,7 +61,7 @@ Each milestone ends with a parity check against the Python app on the benchmark 
    through its record). corpus_medium: 726 vectors alike (lowest cosine 0.999999), 326 queries identical (308 with
    meaning matches). Run on this PC with DigUp's build of EmbeddingGemma 2 standing in for Juno's (JUNO_EMBED_MODEL,
    development only), the engine from JUNO_LLAMA_DIR.
-   Still to come: picture vectors and the picture projector (milestone 6).
+   Picture vectors and the picture projector followed in milestone 6.
 5. **Ask Juno.** Done. `juno-core::ask` is `juno/rag.py`: the follow-up rewrite, small talk, retrieval (keyword and
    meaning lists of several searches fused by reciprocal rank, scoped to one file when asked), the relevance band,
    diversity (MMR), sources grown with their neighbours within each provider's budget, the prompt, the second look
@@ -84,9 +84,10 @@ Each milestone ends with a parity check against the Python app on the benchmark 
    second search, 10 rewritten): no differences. The answer model is not on this PC: JUNO_ANSWER_MODEL points the
    local provider at another GGUF file (development only). `juno --snapshot` with JUNO_SNAPSHOT_ASK set asks a real
    question in the panel and reopens the saved chat (development only).
-   Still to come: the reranker for proof and retrieval (an ONNX model, with OCR in milestone 6; Python leaves it
-   off by default), the chat model and API key pages of Settings (milestone 6), and asking about one file from
-   search results.
+   Left out by choice: the Python app's optional reranker (an ONNX cross-encoder for proof and retrieval, off by
+   default there): a 590 MB download and a few hundred MB of memory for a gain never measured, against the
+   low-memory goal. The Rust app behaves as Python does without it. Still to come: the chat model and API key pages
+   of Settings (milestone 6), and asking about one file from search results.
 6. **Everything else.** Settings pages, first-run setup, model downloads, MCP server, code search, OCR and picture
    layers, start at sign-in. In progress, one part at a time:
    - MCP server: done. `juno-core::mcp` (`juno --mcp`, `juno-rs --mcp`) is `juno/mcp_server.py`: the protocol,
@@ -141,7 +142,19 @@ Each milestone ends with a parity check against the Python app on the benchmark 
      ONNX Runtime 1.31 and Python's 1.24.4 tip a borderline letter. `index_parity.py --ocr` on 38 pictures,
      videos and scans: passages, locations and layer rows identical, and each app finds nothing to read again in
      the other's index. Still Python's: OCR on the graphics card (DirectML), PDF tables.
-   - Still to do: picture vectors (the picture projector), the reranker, model downloads, first-run setup, Settings.
+   - Picture vectors: done. The index server loads the search model's picture projector (`--mmproj`, and
+     `--no-mmproj-offload` on the CPU) when the memory budget leaves room for it (1.6 GB), reads the server's
+     picture marker from `/props` and reads it again after an HTTP 400; a server without the projector is
+     replaced, and another process's is reused only if it has one. `Embedder::embed_pictures` sends batches of 8
+     pictures as JPEG (quality 88, 4:2:0 like Pillow, at most 512 pixels). The indexer's layer 5 embeds each
+     picture, up to 8 keyframes of a video (near-identical neighbours dropped) and each scanned PDF page, caches
+     the vectors in media_cache by SHA-1 in Python's format, and records failures in the layers table.
+     Parity: `rust/parity/picture_parity.py` on 38 pictures, videos and scans (DigUp's projector standing in for
+     Juno's, CPU): the same 50 frames and locations, layer rows identical, neither app embeds anything again in
+     the other's index, a copied picture comes from the cache; vectors mean cosine 0.997, lowest 0.976 (a mostly
+     white receipt). Not 1.0 because the JPEGs differ by about 0.1/255 per pixel (Pillow's libjpeg-turbo against
+     the jpeg-encoder crate), and the model is that sensitive on some pictures.
+   - Still to do: model downloads, first-run setup, Settings.
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 
 ## Building

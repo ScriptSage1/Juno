@@ -33,6 +33,8 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 # pictures for OCR and picture vectors (media.rs), as Pillow opens them
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff"] }
 sha1 = "0.10"
+# picture vectors (embed.rs): JPEGs as Pillow writes them (4:2:0 chroma, libjpeg quality tables)
+jpeg-encoder = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 # Shortcuts (.lnk) through the shell's IShellLinkW, as juno/shortcut.py does: no PowerShell (Defender flags that)

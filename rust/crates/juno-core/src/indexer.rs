@@ -13,8 +13,11 @@
 //! * Layer 4, OCR: pictures, video frames and scanned PDF pages are read by OCR (crate::ocr) on worker threads, their
 //!   results kept in media_cache by content hash, so a copied or renamed file is not read again.
 //!
-//! Picture vectors and PDF tables are still the Python app's (milestone 6): an index written here is one the
-//! Python app carries on from, and Python's next update finds nothing to re-read or re-embed.
+//! * Layer 5, pictures: a vector for every picture, up to 8 keyframes per video and each scanned PDF page, from the
+//!   embedding model itself (its picture projector), so a text query finds a picture by what it shows.
+//!
+//! PDF tables are still the Python app's: an index written here is one the Python app carries on from, and Python's
+//! next update finds nothing to re-read or re-embed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -55,6 +58,8 @@ const EMBED_PAGE: usize = 2000; // passages read from the database at a time whi
 /// Name passages of "only new files" folders' old files get no vector.
 const NOT_SKIPPED: &str = "s.path NOT IN (SELECT path FROM files WHERE status='skipped')";
 const OCR_VERSION: &str = "rapidocr-v1";
+/// v2: llama.cpp picture vectors at 512 pixels.
+const PICTURE_VERSION: &str = "picture-v2:512";
 /// Python caches a PDF's OCR read with its tables, which the Rust reader does not read yet: Rust reads go under
 /// their own key, and a cached read with tables (Python's) is taken as it is.
 const PDF_READER: &str = "tables-v1";
@@ -96,6 +101,7 @@ pub struct Summary {
     pub ocr_device: String,
     pub ocr_read: usize,
     pub cache_hits: usize,
+    pub pictures_embedded: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -764,6 +770,11 @@ pub fn update_with(
             }
         }
     }
+    // Layer 5: picture vectors.
+    if let Some(embedder) = embedder.filter(|_| settings.picture_search && !stopping()) {
+        let keys: HashSet<String> = roots.roots.iter().map(|(_, k)| k.clone()).collect();
+        picture_layer(&mut con, settings, &keys, embedder, &stopping, progress, &mut summary)?;
+    }
     if embedder.is_some() && !stopping() {
         summary.seconds_to_core = Some(round2(started.elapsed().as_secs_f64()));
     }
@@ -1132,6 +1143,192 @@ fn write_text_passages(con: &Connection, roots: &Roots, root: &str, path: &str, 
     files_row(con, path, root, st, status, error, passages.len())
 }
 
+// ------------------------------------------------------------------ layer 5: pictures
+
+pub fn picture_signature() -> String {
+    format!("{SIGNATURE}|{PICTURE_VERSION}")
+}
+
+type Found = Vec<(serde_json::Map<String, Value>, Vec<f64>)>;
+
+/// media_cache payload for [(location, vector)]: a JSON line, then the float32 vectors (_pack_pictures).
+fn pack_pictures(found: &Found) -> Vec<u8> {
+    let dim = found.first().map(|(_, v)| v.len()).unwrap_or(0);
+    let locations: Vec<Value> = found.iter().map(|(loc, _)| Value::Object(loc.clone())).collect();
+    let mut out = python_json(&json!({"locations": locations, "dim": dim})).into_bytes();
+    out.push(b'\n');
+    for (_, vector) in found {
+        out.extend(vector.iter().flat_map(|x| (*x as f32).to_le_bytes()));
+    }
+    out
+}
+
+fn unpack_pictures(blob: &[u8]) -> Option<Found> {
+    let split = blob.iter().position(|b| *b == b'\n')?;
+    let head: Value = serde_json::from_slice(&blob[..split]).ok()?;
+    let dim = head["dim"].as_u64()? as usize;
+    if dim == 0 {
+        return Some(vec![]);
+    }
+    let numbers: Vec<f64> = blob[split + 1..].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).collect();
+    let locations = head["locations"].as_array()?;
+    Some(locations.iter().zip(numbers.chunks(dim)).filter_map(|(loc, v)| Some((loc.as_object()?.clone(), v.to_vec()))).collect())
+}
+
+/// Replaces a file's picture vectors with ``found``; caches them under ``digest`` (_store_pictures).
+fn store_pictures(con: &mut Connection, path: &str, signature: &str, found: &Found, digest: Option<&str>) -> Result<(), String> {
+    let detail: Option<String> = con
+        .query_row("SELECT detail FROM layers WHERE path=?1 AND layer='picture'", [path], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let tx = con.transaction().map_err(|e| e.to_string())?;
+    let old = ids_of(&tx, "SELECT id FROM segments WHERE path=?1 AND kind='picture'", path)?;
+    delete_segments(&tx, &old)?;
+    for (number, (loc, vector)) in found.iter().enumerate() {
+        // stored at unit length, in float32 as numpy does it
+        let array: Vec<f32> = vector.iter().map(|x| *x as f32).collect();
+        let norm = array.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
+        let bytes: Vec<u8> = array.iter().flat_map(|x| (x / norm).to_le_bytes()).collect();
+        tx.execute(
+            "INSERT INTO segments(path,ord,kind,text,location) VALUES(?1,?2,'picture','',?3)",
+            params![path, -2 - number as i64, python_json(&Value::Object(loc.clone()))],
+        )
+        .map_err(|e| e.to_string())?;
+        let id = tx.last_insert_rowid();
+        tx.execute("INSERT OR REPLACE INTO vectors VALUES(?1,?2,?3)", params![id, array.len() as i64, bytes]).map_err(|e| e.to_string())?;
+    }
+    tx.execute("INSERT OR REPLACE INTO layers VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![path, "picture", signature, "ok", "", detail, 0, now()])
+        .map_err(|e| e.to_string())?;
+    if let Some(digest) = digest {
+        tx.execute("INSERT OR REPLACE INTO media_cache VALUES(?1,?2,?3,?4,?5)", params![digest, "picture", signature, pack_pictures(found), now()])
+            .map_err(|e| e.to_string())?;
+    }
+    touch_vectors(&tx)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Layer 5: a vector for every picture, up to 8 keyframes per video and each scanned PDF page whose picture layer is
+/// missing, pending or from another model (_embed_pictures). A failed batch pauses the layer until the next run.
+fn picture_layer(
+    con: &mut Connection,
+    settings: &Settings,
+    keys: &HashSet<String>,
+    embedder: &Embedder,
+    stopping: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(Progress),
+    summary: &mut Summary,
+) -> Result<(), String> {
+    let supported = embedder.supports_pictures();
+    set_meta(con, "picture_support", &format!("{SIGNATURE}:{}", supported as i32))?;
+    if !supported {
+        summary.warnings.push("Search by what pictures show is unavailable: the embedding model does not read pictures".into());
+        return Ok(());
+    }
+    let signature = picture_signature();
+    let rows: Vec<(String, String, Option<String>, Option<String>, Option<String>)> = con
+        .prepare(
+            "SELECT f.path, f.root, p.signature, p.status, p.detail FROM files f \
+             LEFT JOIN layers p ON p.path = f.path AND p.layer = 'picture' WHERE f.status = 'ok'",
+        )
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get(2)?, r.get(3)?, r.get(4)?)))?.collect())
+        .map_err(|e: rusqlite::Error| e.to_string())?;
+    let mut todo: Vec<(String, Vec<i64>, Option<String>)> = vec![];
+    for (path, root, done, status, detail) in rows {
+        if !keys.contains(&root) {
+            continue;
+        }
+        let s = suffix(&path);
+        let detail = detail.filter(|d| !d.is_empty());
+        if !extract::is_media(&s) && !(s == ".pdf" && detail.is_some()) {
+            continue;
+        }
+        if done.as_deref() == Some(signature.as_str()) && status.as_deref() != Some("pending") {
+            continue;
+        }
+        let pages: Vec<i64> = detail
+            .as_deref()
+            .and_then(|d| serde_json::from_str::<Value>(d).ok())
+            .and_then(|v| v["pages"].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()))
+            .unwrap_or_default();
+        todo.push((path, pages, detail));
+    }
+    let total = todo.len();
+    let mut pending: Vec<(String, String, Vec<(serde_json::Map<String, Value>, crate::vision::Img)>)> = vec![];
+    let mut images = 0usize;
+    let flush = |con: &mut Connection, pending: &mut Vec<(String, String, Vec<(serde_json::Map<String, Value>, crate::vision::Img)>)>, summary: &mut Summary| -> Result<bool, String> {
+        if pending.is_empty() {
+            return Ok(true);
+        }
+        let batch = std::mem::take(pending);
+        let pictures: Vec<crate::vision::Img> = batch.iter().flat_map(|(_, _, frames)| frames.iter().map(|(_, p)| p.clone())).collect();
+        let mut vectors = match embedder.embed_pictures(&pictures) {
+            Ok(vectors) => vectors.into_iter(),
+            Err(error) => {
+                summary.warnings.push(format!("Search by what pictures show paused: {error}"));
+                return Ok(false);
+            }
+        };
+        for (path, digest, frames) in batch {
+            let found: Found = frames.into_iter().map(|(loc, _)| (loc, vectors.next().unwrap_or_default())).collect();
+            store_pictures(con, &path, &signature, &found, Some(&digest))?;
+            summary.pictures_embedded += found.len();
+        }
+        Ok(true)
+    };
+    for (number, (path, pages, detail)) in todo.into_iter().enumerate() {
+        if stopping() {
+            break;
+        }
+        progress(Progress { phase: "embedding pictures", done: number, total });
+        let read = file_hash(&path).map_err(|e| e.to_string()).and_then(|digest| {
+            let stored: Option<Vec<u8>> = con
+                .query_row("SELECT payload FROM media_cache WHERE hash=?1 AND layer='picture' AND signature=?2", params![digest, signature], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())?;
+            Ok((digest, stored))
+        });
+        let frames = match read {
+            Ok((digest, Some(stored))) => {
+                let found = unpack_pictures(&stored).ok_or("Unreadable cached picture vectors")?;
+                store_pictures(con, &path, &signature, &found, None)?;
+                con.execute("UPDATE media_cache SET used_at=?1 WHERE hash=?2 AND layer='picture' AND signature=?3", params![now(), digest, signature])
+                    .map_err(|e| e.to_string())?;
+                summary.cache_hits += 1;
+                continue;
+            }
+            Ok((digest, None)) => crate::media::picture_frames(&settings.home, &path, &pages, crate::embed::PICTURE_SIDE).map(|f| (digest, f)),
+            Err(error) => Err(error),
+        };
+        match frames {
+            Ok((digest, frames)) => {
+                images += frames.len();
+                pending.push((path, digest, frames));
+                if images >= crate::embed::PICTURE_BATCH {
+                    images = 0;
+                    if !flush(con, &mut pending, summary)? {
+                        return Ok(());
+                    }
+                }
+            }
+            Err(error) => {
+                // unreadable now: recorded, tried again when the file changes
+                let error: String = if error.is_empty() { "Could not read the file".into() } else { error.chars().take(300).collect() };
+                con.execute(
+                    "INSERT OR REPLACE INTO layers VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![path, "picture", signature, "error", error, detail, 0, now()],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    if !stopping() {
+        flush(con, &mut pending, summary)?;
+    }
+    progress(Progress { phase: "embedding pictures", done: total, total });
+    Ok(())
+}
+
 /// The code layer: chunks and keyword rows for changed code files of the scanned folders, files of untracked
 /// folders dropped, then vectors for new chunks (Index._update_code).
 fn update_code(
@@ -1238,6 +1435,21 @@ fn embed_missing(con: &mut Connection, embedder: &Embedder, stopping: &dyn Fn() 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picture_cache_round_trip() {
+        let found: Found = vec![
+            (json!({"visual": true, "seconds": 2.5}).as_object().unwrap().clone(), vec![0.5, -0.25, 1.0]),
+            (json!({"visual": true, "seconds": 7.5}).as_object().unwrap().clone(), vec![0.0, 0.125, -1.0]),
+        ];
+        let blob = pack_pictures(&found);
+        // Python's head: json.dumps({'locations': [...], 'dim': 3}) and a newline
+        assert!(blob.starts_with(br#"{"locations": [{"visual": true, "seconds": 2.5}, {"visual": true, "seconds": 7.5}], "dim": 3}"#));
+        assert_eq!(blob.len(), blob.iter().position(|b| *b == b'\n').unwrap() + 1 + 6 * 4);
+        assert_eq!(unpack_pictures(&blob).unwrap(), found);
+        assert_eq!(unpack_pictures(&pack_pictures(&vec![])).unwrap(), vec![]);
+        assert_eq!(picture_signature(), "ollama:embeddinggemma-2:prompt-v1|picture-v2:512");
+    }
 
     #[test]
     fn names_and_secrets() {

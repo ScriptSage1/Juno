@@ -1,6 +1,7 @@
 //! Ask Juno: answers from the tracked files, with numbered citations. A port of juno/rag.py (its docstring explains the
-//! steps: question, retrieve, rank, context, answer, second look). The reranker is an optional download in Python and
-//! joins later: until then candidates keep the fused keyword + meaning order, as in Python without a reranker.
+//! steps: question, retrieve, rank, context, answer, second look). Candidates keep the fused keyword + meaning order:
+//! the Python app's optional reranker is not part of the Rust app (left out by choice: a 590 MB download and its memory
+//! for a gain never measured), so this is Python's behaviour without a reranker.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -125,7 +126,7 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     a.intersection(b).count() as f64 / a.union(b).count() as f64
 }
 
-/// Candidates best first, each with a relevance in [0, 1] (without a reranker: the fused score over the best one).
+/// Candidates best first, each with a relevance in [0, 1]: the fused score over the best one.
 pub fn rank(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
     let Some(first) = candidates.first() else { return candidates };
     let top = if first.score == 0.0 { 1.0 } else { first.score };
@@ -186,7 +187,7 @@ pub fn diversify(ranked: &[Candidate], vectors: &HashMap<i64, Vec<f32>>, limit: 
 /// (ranked, retrieved): candidates for one or more searches, fused by reciprocal rank.
 pub fn gather(index: &Index, queries: &[String], meaning: Option<&dyn QueryVectors>, only_path: Option<&str>) -> (Vec<Candidate>, usize) {
     let (pool, keep) = if only_path.is_some() { (SCOPED_POOL, SCOPED_CANDIDATES) } else { (POOL, CANDIDATES) };
-    let band = 0.08; // 0.15 with a reranker
+    let band = 0.08; // Python's band without a reranker
     let lists: Vec<Vec<Candidate>> = queries.iter().map(|q| index.retrieve(q, meaning, pool, keep, only_path, band)).collect();
     let candidates = if lists.len() == 1 {
         lists.into_iter().next().unwrap()
@@ -790,6 +791,7 @@ pub struct Answer {
     pub cancelled: bool,
     pub small_talk: bool,
     pub retrieved: usize,
+    /// always false (no reranker in the Rust app); kept so answers read as Python's do
     pub reranked: bool,
     pub offered: Vec<Citation>,
     pub timings: Map<String, Value>,

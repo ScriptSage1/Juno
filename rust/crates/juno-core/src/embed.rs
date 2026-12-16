@@ -1,5 +1,6 @@
-//! EmbeddingGemma 2 with its prompt format, on the servers of crate::runtime: a port of ai.Embedder (text only;
-//! picture vectors stay with the Python app until milestone 6).
+//! EmbeddingGemma 2 with its prompt format, on the servers of crate::runtime: a port of ai.Embedder. The same model
+//! embeds a picture into the space of its text vectors (EmbeddingGemma 2 is multimodal), so a text query finds a
+//! picture by what it shows; only the index server loads the picture projector.
 
 use std::sync::Arc;
 
@@ -17,6 +18,10 @@ pub const MIN_SIMILARITY: f64 = 0.66;
 pub const CONFIDENT_SIMILARITY: f64 = 0.67;
 /// The same for a picture vector against a text query (measured on the benchmark's medium corpus; a thin margin).
 pub const CONFIDENT_PICTURE_SIMILARITY: f64 = 0.7075;
+/// Pictures are embedded at most this size: larger costs the same and finds nothing more.
+pub const PICTURE_SIDE: usize = 512;
+pub const PICTURE_BATCH: usize = 8;
+const PICTURE_QUALITY: u8 = 88;
 const MAX_DOCUMENT_CHARS: usize = 6000;
 const MAX_QUERY_CHARS: usize = 2000;
 
@@ -110,6 +115,80 @@ impl Embedder {
     pub fn embed_query(&self, text: &str) -> Result<Vec<f64>, String> {
         Ok(self.texts("search", &[(None, take(text, MAX_QUERY_CHARS))], QUERY_TIMEOUT)?.remove(0))
     }
+
+    /// Whether pictures can be embedded: the picture projector is on this PC (no server is started).
+    pub fn supports_pictures(&self) -> bool {
+        runtime::missing_pictures(self.runtime.home()).is_none()
+    }
+
+    /// Vectors for RGB pictures, in batches of PICTURE_BATCH, each sent as a JPEG (quality 88) at most PICTURE_SIDE
+    /// pixels on its longest side.
+    pub fn embed_pictures(&self, pictures: &[crate::vision::Img]) -> Result<Vec<Vec<f64>>, String> {
+        let payloads: Vec<String> = pictures.iter().map(picture_jpeg).collect::<Result<_, _>>()?;
+        let mut vectors = vec![];
+        for batch in payloads.chunks(PICTURE_BATCH) {
+            let make = |marker: &str| json!({"content": batch.iter().map(|data| json!({"prompt_string": marker, "multimodal_data": [data]})).collect::<Vec<_>>()});
+            let result = self.runtime.call_pictures("/embeddings", &make, BATCH_TIMEOUT).map_err(|e| e.to_string())?;
+            let found = picture_vectors(&result).ok_or("The search engine returned an unexpected picture embedding response")?;
+            if found.len() != batch.len() {
+                return Err("The search engine returned an unexpected picture embedding response".into());
+            }
+            vectors.extend(found);
+        }
+        Ok(vectors)
+    }
+}
+
+/// /embeddings gives, per picture, one row per token: its vector is the last 768 numbers, at unit length.
+fn picture_vectors(result: &serde_json::Value) -> Option<Vec<Vec<f64>>> {
+    let mut data: Vec<&serde_json::Value> = result.as_array()?.iter().collect();
+    data.sort_by_key(|d| d["index"].as_u64().unwrap_or(0));
+    data.iter()
+        .map(|d| {
+            let rows = d["embedding"].as_array()?;
+            let mut numbers: Vec<f64> = vec![];
+            for row in rows {
+                match row.as_array() {
+                    Some(inner) => numbers.extend(inner.iter().filter_map(|x| x.as_f64())),
+                    None => numbers.push(row.as_f64()?),
+                }
+            }
+            (numbers.len() >= runtime::EMBED_DIM).then(|| runtime::unit(&numbers[numbers.len() - runtime::EMBED_DIM..]))
+        })
+        .collect()
+}
+
+/// Base64 JPEG (quality 88) of an RGB picture, its longest side at most PICTURE_SIDE (picture_jpeg in Python).
+pub fn picture_jpeg(picture: &crate::vision::Img) -> Result<String, String> {
+    let small;
+    let picture = if picture.w.max(picture.h) > PICTURE_SIDE {
+        small = crate::vision::thumbnail(picture, PICTURE_SIDE);
+        &small
+    } else {
+        picture
+    };
+    // Pillow's defaults: 4:2:0 chroma (the image crate's encoder only writes 4:2:2, which moves the vectors more)
+    let mut bytes = vec![];
+    let mut encoder = jpeg_encoder::Encoder::new(&mut bytes, PICTURE_QUALITY);
+    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
+    encoder.encode(&picture.data, picture.w as u16, picture.h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
+    Ok(base64(&bytes))
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 impl QueryVectors for Embedder {
@@ -138,5 +217,55 @@ impl QueryVectors for Ready {
             return Err("the query changed".into());
         }
         self.vector.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_python() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(&[0xff, 0xfe, 0x00, 0x01]), "//4AAQ==");
+    }
+
+    #[test]
+    fn picture_vectors_take_the_last_row() {
+        // two pictures out of order; the second has one row per token, the first a flat list
+        let mut rows = vec![vec![9.0; runtime::EMBED_DIM]];
+        rows.push((0..runtime::EMBED_DIM).map(|i| if i == 0 { 3.0 } else { 0.0 }).collect());
+        let result = json!([
+            {"index": 1, "embedding": rows},
+            {"index": 0, "embedding": (0..runtime::EMBED_DIM).map(|i| if i == 1 { 2.0 } else { 0.0 }).collect::<Vec<f64>>()},
+        ]);
+        let found = picture_vectors(&result).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0][1], found[1][0]), (1.0, 1.0));
+        assert!(picture_vectors(&json!([{"index": 0, "embedding": [1.0, 2.0]}])).is_none());
+    }
+
+    #[test]
+    fn pictures_are_sent_at_most_512_pixels() {
+        let picture = crate::vision::Img::from_raw(1024, 300, 3, vec![128; 1024 * 300 * 3]);
+        let jpeg = picture_jpeg(&picture).unwrap();
+        let bytes = jpeg.as_bytes();
+        assert!(bytes.starts_with(b"/9j/")); // a JPEG's first bytes
+        let decoded = image::load_from_memory(&decode64(bytes)).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (512, 150));
+    }
+
+    fn decode64(text: &[u8]) -> Vec<u8> {
+        let value = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|x| *x == c).unwrap() as u32;
+        let mut out = vec![];
+        for chunk in text.chunks(4) {
+            let n = chunk.iter().filter(|c| **c != b'=').enumerate().fold(0, |n, (i, c)| n | value(*c) << (18 - 6 * i));
+            let keep = chunk.iter().filter(|c| **c != b'=').count() - 1;
+            out.extend(&[(n >> 16) as u8, (n >> 8) as u8, n as u8][..keep]);
+        }
+        out
     }
 }

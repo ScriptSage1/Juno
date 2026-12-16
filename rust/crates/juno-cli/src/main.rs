@@ -16,6 +16,7 @@
 //!   juno-rs stream           citations cleaned while an answer streams (CitationStream)
 //!   juno-rs sources          retrieval, chosen sources and the prompt for questions
 //!   juno-rs ask-batch        whole answers (with --provider / --model)
+//!   juno-rs picture-jpeg FILE OUT   the base64 JPEG a picture is embedded from (picture vectors)
 //!
 //! Search and indexing use meaning (the EmbeddingGemma vectors, through the llama.cpp search server: Python's if it
 //! runs, else one started here) unless --keyword, search by meaning is off in settings, or the model is missing.
@@ -267,6 +268,13 @@ fn run() -> Result<(), String> {
                 let checked = juno_core::proof::check(&text(&case["answer"]), &sources, &text(&case["question"]), juno_core::proof::NOT_FOUND);
                 println!("{}", serde_json::to_string(&checked).unwrap());
             }
+            Ok(())
+        }
+        "picture-jpeg" => {
+            let (Some(file), Some(out)) = (args.first(), args.get(1)) else { return Err("usage: juno-rs picture-jpeg FILE OUT".into()) };
+            let frames = juno_core::media::picture_frames(&settings.home, file, &[], juno_core::embed::PICTURE_SIDE)?;
+            let jpeg = juno_core::embed::picture_jpeg(&frames.first().ok_or("No picture")?.1)?;
+            std::fs::write(out, jpeg).map_err(|e| e.to_string())?;
             Ok(())
         }
         "stream" => {

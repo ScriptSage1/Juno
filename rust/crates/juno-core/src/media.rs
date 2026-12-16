@@ -27,12 +27,23 @@ pub fn meaningful(text: &str) -> bool {
 
 /// A picture file as an RGB image, upright, transparency on white (Image.open, exif_transpose and prepare).
 pub fn open_picture(path: &Path) -> Result<Img, String> {
+    Ok(rgb(upright(path)?))
+}
+
+/// A picture file as an RGB image, upright, its transparency dropped (exif_transpose, then Image.convert('RGB'), as
+/// the picture layer opens it).
+pub fn open_picture_rgb(path: &Path) -> Result<Img, String> {
+    let picture = upright(path)?;
+    Ok(Img::from_raw(picture.width() as usize, picture.height() as usize, 3, picture.to_rgb8().into_raw()))
+}
+
+fn upright(path: &Path) -> Result<DynamicImage, String> {
     let reader = image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut picture = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     picture.apply_orientation(orientation);
-    Ok(rgb(picture))
+    Ok(picture)
 }
 
 /// Decoded image bytes (a PNG frame, a rendered page) as RGB.
@@ -228,6 +239,45 @@ pub fn video_passages(ocr: &Ocr, ffmpeg: &Path, path: &Path, interval: f64, canc
         }
     }
     Ok(passages)
+}
+
+/// Up to ``count`` frames spread over a video (one ffmpeg call), ``width`` pixels wide, near-identical neighbours
+/// dropped: [(seconds, picture)] (extract.video_keyframes).
+pub fn video_keyframes(ffmpeg: &Path, path: &Path, count: usize, width: usize) -> Result<Vec<(f64, Img)>, String> {
+    let length = duration(ffmpeg, path)?;
+    let step = (length / count.max(1) as f64).max(0.04);
+    let timeout = Duration::from_secs((length as u64).max(120));
+    let mut found = vec![];
+    let mut previous: Option<Img> = None;
+    for (number, picture) in frames(ffmpeg, path, step, count, width, timeout, "juno-keyframes-")?.into_iter().enumerate() {
+        let small = thumb(&picture);
+        if same_picture(&small, previous.as_ref()) {
+            continue;
+        }
+        previous = Some(small);
+        found.push((round1((number as f64 * step + step / 2.0).min(length)), picture));
+    }
+    Ok(found)
+}
+
+/// The pictures the picture layer embeds for one file, with their locations (_picture_frames in Python): the
+/// picture, up to 8 keyframes of a video, or the given pages of a PDF, each at most ``side`` pixels on its longest side.
+pub fn picture_frames(home: &Path, path: &str, pages: &[i64], side: usize) -> Result<Vec<(serde_json::Map<String, serde_json::Value>, Img)>, String> {
+    use crate::extract::{suffix, VIDEO_SUFFIXES};
+    use serde_json::{json, Value};
+    let loc = |v: Value| v.as_object().cloned().unwrap_or_default();
+    let s = suffix(path);
+    if VIDEO_SUFFIXES.contains(&s.as_str()) {
+        let program = ffmpeg(home).ok_or("Reading videos needs ffmpeg")?;
+        let frames = video_keyframes(&program, Path::new(path), 8, side)?;
+        return Ok(frames.into_iter().map(|(seconds, p)| (loc(json!({"visual": true, "seconds": seconds})), p)).collect());
+    }
+    if s == ".pdf" {
+        let pictures = crate::pdf::page_pictures(path, pages, side)?;
+        return Ok(pictures.into_iter().map(|(page, p)| (loc(json!({"visual": true, "page": page})), p)).collect());
+    }
+    let picture = open_picture_rgb(Path::new(path))?;
+    Ok(vec![(loc(json!({"visual": true})), vision::thumbnail(&picture, side))])
 }
 
 /// What OCR reads in a picture, video or scanned PDF (extract.extract(path, True, interval, pdf_tables=False) in
