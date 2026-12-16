@@ -18,3 +18,6 @@ Thumbs.db
 
 # Model files for a run from this folder (a build ships the search model in models\)
 /models/
+
+# Private working notes for this PC (local paths): never commit
+docs/RUST_HANDOFF.md
