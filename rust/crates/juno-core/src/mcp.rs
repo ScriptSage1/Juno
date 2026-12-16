@@ -159,6 +159,62 @@ fn python_pretty(value: &Value) -> String {
     String::from_utf8(out).unwrap()
 }
 
+/// [(name, {allowed, first_seen, decided})] in the order they were first seen.
+pub fn list_clients(home: &Path) -> Vec<(String, Map<String, Value>)> {
+    read_json(&home.join(CLIENTS_FILE)).into_iter().filter_map(|(name, info)| info.as_object().cloned().map(|i| (name, i))).collect()
+}
+
+/// Forgets a client: it is asked again next time.
+pub fn remove_client(home: &Path, name: &str) -> std::io::Result<()> {
+    let mut clients = read_json(&home.join(CLIENTS_FILE));
+    if clients.shift_remove(name).is_some() {
+        let target = home.join(CLIENTS_FILE);
+        let temp = target.with_extension("tmp");
+        std::fs::write(&temp, python_pretty(&Value::Object(clients)))?;
+        std::fs::rename(temp, target)?;
+    }
+    Ok(())
+}
+
+/// The last ``count`` logged calls, newest first (from the log's last 400 kB).
+pub fn recent_calls(home: &Path, count: usize) -> Vec<Map<String, Value>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(home.join(CALLS_FILE)) else { return vec![] };
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = file.seek(SeekFrom::Start(size.saturating_sub(400_000)));
+    let mut data = Vec::new();
+    let _ = file.read_to_end(&mut data);
+    String::from_utf8_lossy(&data)
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok().and_then(|v| v.as_object().cloned()))
+        .take(count)
+        .collect()
+}
+
+/// One logged request in plain words: '2026-01-01 10:00 · Claude Code searched for “tides” · 2 files' (call_text).
+pub fn call_text(call: &Map<String, Value>) -> String {
+    let get = |k: &str| call.get(k).and_then(Value::as_str).unwrap_or("");
+    let client = Some(get("client")).filter(|c| !c.is_empty()).unwrap_or("A tool");
+    let what = match get("tool") {
+        "search_files" => format!("searched for “{}”", get("query")),
+        "read_passage" => {
+            let name = Path::new(get("path")).file_name().map(|n| n.to_string_lossy().to_string()).filter(|n| !n.is_empty());
+            format!("read {}", name.unwrap_or_else(|| "a file".into()))
+        }
+        "" => "asked for something".to_string(),
+        other => format!("asked for {other}"),
+    };
+    let count = call.get("count").and_then(Value::as_i64).unwrap_or(0);
+    let result = match get("outcome") {
+        "denied" => "not allowed".to_string(),
+        "error" => "failed".to_string(),
+        _ => format!("{count} file{}", if count == 1 { "" } else { "s" }),
+    };
+    let time: String = get("time").chars().take(16).collect();
+    format!("{time} · {client} {what} · {result}")
+}
+
 pub fn set_allowed(home: &Path, name: &str, allowed: bool) -> std::io::Result<()> {
     let mut clients = read_json(&home.join(CLIENTS_FILE));
     let mut info = clients.get(name).and_then(Value::as_object).cloned().unwrap_or_default();

@@ -460,7 +460,7 @@ pub fn transcript(messages: &[Message]) -> (String, String) {
 }
 
 /// The first program named ``name`` on PATH (with PATHEXT's extensions on Windows), as shutil.which finds it.
-fn which(name: &str) -> Option<PathBuf> {
+pub(crate) fn which(name: &str) -> Option<PathBuf> {
     let exts: Vec<String> = if cfg!(windows) {
         std::env::var("PATHEXT").unwrap_or(".COM;.EXE;.BAT;.CMD".into()).split(';').filter(|e| !e.is_empty()).map(str::to_lowercase).collect()
     } else {

@@ -8,6 +8,8 @@
 //!   juno-rs shortcut read PATH                                                        what a .lnk starts, as JSON
 //!   juno-rs models [download|remove KEY]                                   model files and the engine (engine, embed-text, …)
 //!   juno-rs settings [set KEY=JSON...]                                    the stored settings; set saves as Python does
+//!   juno-rs connect [add|remove TOOL | check PROGRAM]                     AI tools and Juno's entry in each (add: no check)
+//!   juno-rs keys get|put|delete SERVICE NAME [VALUE]                      Credential Manager as keyring keeps it (parity)
 //!   juno-rs ocr FILE... [--threads N] [--interval S]                      text OCR reads, one JSON line per file
 //!   juno-rs bench QUERIES.txt [--repeat N] [--hybrid] [--home DIR]                        search time per query
 //!   juno-rs --mcp [--home DIR]                                                         the MCP server on stdin/stdout
@@ -155,6 +157,50 @@ fn run() -> Result<(), String> {
             };
             let seconds = started.elapsed().as_secs_f64();
             println!("{}", serde_json::json!({"files": files, "removed": removed, "embedded": embedded, "seconds": seconds}));
+            Ok(())
+        }
+        "connect" => {
+            use juno_core::connect::{self, TOOLS};
+            if args.first().map(String::as_str) == Some("check") {
+                // juno-rs connect check PROGRAM: the handshake an AI tool's start of PROGRAM --mcp gets
+                let program = args.get(1).ok_or("usage: juno-rs connect check PROGRAM")?;
+                let env: serde_json::Map<String, serde_json::Value> =
+                    connect::server_spec().env.into_iter().map(|(k, v)| (k, serde_json::Value::from(v))).collect();
+                let entry = serde_json::json!({"command": program, "args": ["--mcp"], "env": env});
+                connect::check_server(&entry, std::time::Duration::from_secs(45))?;
+                println!("the server answered as Juno");
+                return Ok(());
+            }
+            if let (Some(action), Some(id)) = (args.first(), args.get(1)) {
+                let tool = connect::tool(id).ok_or(format!("no tool {id}"))?;
+                match action.as_str() {
+                    "add" => tool.add()?,
+                    "remove" => tool.disconnect(connect::NAME)?,
+                    other => return Err(format!("unknown action {other}")),
+                }
+            }
+            let spec = connect::server_spec();
+            let tools: Vec<serde_json::Value> = TOOLS
+                .iter()
+                .map(|t| {
+                    let status = t.status();
+                    serde_json::json!({"id": t.id(), "name": t.name(), "found": t.found(), "state": status.state, "detail": status.detail,
+                                       "path": t.path().map(|p| p.display().to_string())})
+                })
+                .collect();
+            println!("{}", serde_json::json!({"spec": {"command": spec.command, "args": spec.args, "env": spec.env.into_iter().map(|(k, v)| (k, serde_json::Value::from(v))).collect::<serde_json::Map<String, serde_json::Value>>()}, "tools": tools}));
+            Ok(())
+        }
+        "keys" => {
+            let (Some(action), Some(service), Some(name)) = (args.first(), args.get(1), args.get(2)) else {
+                return Err("usage: juno-rs keys get|put|delete SERVICE NAME [VALUE]".into());
+            };
+            match action.as_str() {
+                "get" => println!("{}", juno_core::keys::get_in(service, name)),
+                "put" => juno_core::keys::put_in(service, name, args.get(3).map(String::as_str).unwrap_or(""))?,
+                "delete" => juno_core::keys::delete_in(&[service.as_str()], name),
+                other => return Err(format!("unknown action {other}")),
+            }
             Ok(())
         }
         "settings" => {

@@ -20,6 +20,7 @@ mod dialogs;
 mod indexing;
 mod settings_ui;
 mod setup_ui;
+mod tools_ui;
 mod updates;
 
 use std::cell::{Cell, RefCell};
@@ -683,7 +684,7 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
         ("light", "4_none", "bankers algorithm"),
     ];
     const SETUP_STEPS: [&str; 3] = ["12_setup_folders", "13_setup_models", "14_setup_shortcut"];
-    const PAGES: [&str; 5] = ["7_settings_general", "8_settings_folders", "9_settings_search", "10_settings_ask", "11_settings_advanced"];
+    const PAGES: [&str; 7] = ["7_settings_general", "8_settings_folders", "9_settings_search", "10_settings_ask", "15_settings_tools", "11_settings_advanced", "16_settings_keys"];
     let steps: Vec<(&str, &str, &str)> =
         steps.into_iter().flat_map(|step| match step.1 {
             "4_none" => {
@@ -709,9 +710,11 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
             setup_ui::show_step(ui, step); // without Continue: nothing is tracked or downloaded
             return;
         }
+        setup_ui::put_away(ui);
         if let Some(page) = PAGES.iter().position(|p| *p == name) {
             show_settings(ui, true);
-            ui.global::<Prefs>().set_page(page as i32);
+            ui.global::<Prefs>().set_to_keys(page == 6);
+            ui.global::<Prefs>().set_page(page.min(5) as i32);
             return;
         }
         show_settings(ui, false);
@@ -829,7 +832,13 @@ fn main() {
         args.remove(at);
         (at < args.len()).then(|| args.remove(at))
     };
-    let home = value("--home").map(PathBuf::from).unwrap_or_else(data_home);
+    let chosen = value("--home").map(PathBuf::from);
+    if let Some(folder) = &chosen {
+        // SAFETY: set before any other thread starts. The AI tools' entry (connect::server_spec) passes it on, so
+        // they search this data folder too.
+        unsafe { std::env::set_var("JUNO_HOME", folder) };
+    }
+    let home = chosen.unwrap_or_else(data_home);
     if std::env::args().any(|a| a == "--mcp") {
         // the MCP server for other AI tools: stdin/stdout only, no window
         let _ = juno_core::mcp::serve(&home);

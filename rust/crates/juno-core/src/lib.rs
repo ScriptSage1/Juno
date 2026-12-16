@@ -3,6 +3,7 @@
 
 pub mod ask;
 pub mod chats;
+pub mod connect;
 pub mod code_index;
 pub mod code_search;
 pub mod embed;

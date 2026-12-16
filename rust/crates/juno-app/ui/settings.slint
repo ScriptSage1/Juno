@@ -16,6 +16,31 @@ export struct ModelRow {
     confirm-label: string, // its button
 }
 
+// One AI tool found on this PC (Settings → AI tools).
+export struct ToolRow {
+    id: string,
+    name: string,
+    caption: string,       // "Connected", "Not connected", "Needs an update", "Working…"
+    button: string,        // Connect | Update | Remove
+    busy: bool,
+}
+
+// An AI tool that asked to search (Allowed tools).
+export struct ClientRow {
+    name: string,
+    allowed: bool,
+}
+
+// A chat-model account: a plan (Claude, ChatGPT) or an API key (Claude API, OpenAI API, custom server).
+export struct AccountRow {
+    kind: string,
+    title: string,
+    caption: string,
+    button: string,
+    dot: int,              // 0 none, 1 ready (green), 2 signed out (orange), 3 unreachable (red)
+    experimental: bool,
+}
+
 // One tracked folder.
 export struct FolderRow {
     name: string,
@@ -24,6 +49,7 @@ export struct FolderRow {
 
 export global Prefs {
     in-out property <int> page;
+    in-out property <bool> to-keys;       // open Advanced scrolled down to the API keys
     in property <string> notice;          // the last change's result, under the page list
     in property <bool> notice-bad;
     // General
@@ -59,6 +85,16 @@ export global Prefs {
     in property <string> keep-label;
     in property <string> video-label;
     in property <[ModelRow]> models;
+    in property <[AccountRow]> plans;     // Ask Juno: Claude and ChatGPT plans
+    in property <[AccountRow]> api-keys;  // Advanced: Claude API, OpenAI API, custom server
+    in property <string> server-url;      // the custom server's address
+    in property <string> key-kind;        // the account whose key is being typed; empty: none
+    in property <string> key-prompt;
+    in property <[ToolRow]> tools;
+    in property <string> tool-command;    // what any other tool runs
+    in property <[ClientRow]> clients;
+    in property <string> calls;           // recent requests, one per line
+    in property <string> calls-more;      // "Show more (12)", "Show fewer", or empty
     in property <string> settings-path;
 
     callback set-bool(string, bool);      // a settings.json key (or start-login) and its new value
@@ -66,6 +102,9 @@ export global Prefs {
     callback step(string, int);           // keep | video, and −1 or +1
     callback action(string);              // a button: add-folder, remove-folder:N, open-chats, meaning, meaning-yes, …
     callback hotkey-pressed(string, bool, bool, bool, bool); // key, Ctrl, Alt, Shift, Win
+    callback set-text(string, string);    // compatible_base_url and its new value
+    callback save-key(string, string);    // an account and the key typed (never shown again)
+    callback set-client(string, bool);    // an AI tool and whether it may search
 }
 
 export component SettingRow inherits Rectangle {
@@ -195,10 +234,130 @@ export component HotkeyBox inherits Rectangle {
     }
 }
 
+// One account: its status dot and words, an Experimental badge for plans used through a CLI, and the action.
+component AccountLine inherits Rectangle {
+    in property <AccountRow> account;
+    in property <bool> line: true;
+    callback clicked();
+    height: max(54px, texts.preferred-height + 18px);
+    texts := VerticalLayout {
+        x: 16px;
+        width: parent.width - 16px - act.width - 28px;
+        alignment: center;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 7px;
+            alignment: start;
+            Text { text: account.title; color: Theme.text; font-size: 13px; font-weight: 600; }
+            if account.experimental: Rectangle {
+                width: badge.preferred-width + 12px;
+                height: 17px;
+                border-radius: 8.5px;
+                background: Theme.fill;
+                badge := Text { text: "Experimental"; color: Theme.secondary; font-size: 10.5px; font-weight: 600; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            if account.dot > 0: Rectangle {
+                width: 8px;
+                height: 8px;
+                y: (parent.height - 8px) / 2;
+                border-radius: 4px;
+                background: account.dot == 1 ? #34c759 : account.dot == 2 ? #ff9f0a : #ff453a;
+            }
+            Text { text: account.caption; color: Theme.secondary; font-size: 11.5px; wrap: word-wrap; }
+        }
+    }
+    act := PillButton {
+        x: parent.width - self.width - 16px;
+        y: (parent.height - self.height) / 2;
+        label: account.button;
+        clicked => { root.clicked(); }
+    }
+    if line: Rectangle {
+        x: 16px;
+        y: parent.height - 1px;
+        width: parent.width - 32px;
+        height: 1px;
+        background: Theme.separator;
+    }
+}
+
+// A one-line text box (a key is typed hidden).
+component Field inherits Rectangle {
+    in property <string> placeholder;
+    in property <bool> secret;
+    in-out property <string> text <=> input.text;
+    callback accepted(string);
+    height: 30px;
+    border-radius: 7px;
+    background: Theme.fill;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.separator;
+    if input.text == "": Text {
+        x: 10px;
+        text: placeholder;
+        color: Theme.tertiary;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        color: Theme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: secret ? InputType.password : InputType.text;
+        accepted => { root.accepted(self.text); }
+        changed has-focus => {
+            if !self.has-focus && !secret { root.accepted(self.text); }  // an address is kept when you click away
+        }
+    }
+    public function grab-focus() { input.focus(); }
+}
+
+// Typing a key: the field, Save and Cancel; the key goes to Windows Credential Manager.
+component KeyEntry inherits Rectangle {
+    in property <string> kind;
+    in property <string> prompt;
+    height: box.preferred-height + 12px;
+    box := VerticalLayout {
+        x: 16px;
+        y: 0;
+        width: parent.width - 32px;
+        spacing: 6px;
+        Text { text: prompt; color: Theme.secondary; font-size: 11.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            key := Field {
+                placeholder: "Paste the key";
+                secret: true;
+                accepted(t) => { Prefs.save-key(kind, t); self.text = ""; }
+                init => { self.grab-focus(); }
+            }
+            PillButton { label: "Save"; clicked => { Prefs.save-key(kind, key.text); key.text = ""; } }
+            PillButton { label: "Cancel"; clicked => { key.text = ""; Prefs.action("key-cancel"); } }
+        }
+    }
+}
+
 export component SettingsView inherits Rectangle {
-    property <[string]> pages: ["General", "Folders", "Search", "Ask Juno", "Advanced"];
+    property <[string]> pages: ["General", "Folders", "Search", "Ask Juno", "AI tools", "Advanced"];
     property <int> shown-page: Prefs.page;
     changed shown-page => { page.viewport-y = 0; }
+    property <length> keys-room: page.viewport-height - page.height;
+    property <bool> to-keys: Prefs.to-keys;
+    changed keys-room => { self.scroll-to-keys(); }
+    changed to-keys => { self.scroll-to-keys(); }
+    function scroll-to-keys() {
+        if Prefs.to-keys && Prefs.page == 5 && self.keys-room > 0 {
+            page.viewport-y = -self.keys-room;  // the API keys are the last section
+            Prefs.to-keys = false;
+        }
+    }
 
     VerticalLayout {
         x: 12px;
@@ -392,6 +551,18 @@ export component SettingsView inherits Rectangle {
                     }
                 }
                 Group {
+                    for plan[i] in Prefs.plans: VerticalLayout {
+                        AccountLine { account: plan; clicked => { Prefs.action("account:" + plan.kind); } }
+                    }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-top: 8px;
+                        padding-bottom: 10px;
+                        alignment: start;
+                        LinkButton { text: "Use an API key or another server instead…"; clicked => { Prefs.to-keys = true; Prefs.page = 5; } }
+                    }
+                }
+                Group {
                     SettingRow {
                         title: "Allow answers beyond your files";
                         caption: "Marked as general knowledge, never cited";
@@ -411,8 +582,57 @@ export component SettingsView inherits Rectangle {
                 }
             }
 
-            // --------------------------------------------------------- Advanced
+            // --------------------------------------------------------- AI tools
             if Prefs.page == 4: VerticalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Let AI tools like Claude Code search your files. Read-only; each tool asks first.";
+                    color: Theme.secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Group {
+                    for tool[i] in Prefs.tools: SettingRow {
+                        title: tool.name;
+                        caption: tool.caption;
+                        if !tool.busy: PillButton { label: tool.button; clicked => { Prefs.action("connect:" + tool.id); } }
+                    }
+                    SettingRow {
+                        title: "Any other tool";
+                        caption: "Most MCP tools take this {\"mcpServers\": …} entry in their settings";
+                        note: Prefs.tool-command;
+                        line: false;
+                        PillButton { label: "Copy"; clicked => { Prefs.action("copy-tool"); } }
+                    }
+                }
+                Heading { text: "Allowed tools"; }
+                Group {
+                    if Prefs.clients.length == 0: SettingRow { title: "No AI tool has asked yet."; line: false; }
+                    for client[i] in Prefs.clients: SettingRow {
+                        title: client.name;
+                        line: i < Prefs.clients.length - 1;
+                        Text { text: "Allowed"; color: Theme.secondary; font-size: 11.5px; vertical-alignment: center; }
+                        Toggle { checked: client.allowed; toggled(on) => { Prefs.set-client(client.name, on); } }
+                        PillButton { label: "Remove"; clicked => { Prefs.action("client-remove:" + i); } }
+                    }
+                }
+                Heading { text: "Recent requests"; }
+                Group {
+                    VerticalLayout {
+                        padding: 14px;
+                        padding-left: 16px;
+                        spacing: 6px;
+                        Text { text: Prefs.calls; color: Theme.secondary; font-size: 11.5px; wrap: word-wrap; }
+                        if Prefs.calls-more != "": HorizontalLayout {
+                            alignment: start;
+                            LinkButton { text: Prefs.calls-more; clicked => { Prefs.action("more-calls"); } }
+                        }
+                    }
+                }
+            }
+
+            // --------------------------------------------------------- Advanced
+            if Prefs.page == 5: VerticalLayout {
                 spacing: 10px;
                 Heading { text: "Performance"; }
                 Group {
@@ -488,6 +708,34 @@ export component SettingsView inherits Rectangle {
                         line: false;
                         Stepper { label: Prefs.video-label; step(d) => { Prefs.step("video", d); } }
                     }
+                }
+                Heading { text: "API keys"; }
+                Group {
+                    for account[i] in Prefs.api-keys: VerticalLayout {
+                        AccountLine {
+                            account: account;
+                            line: i < Prefs.api-keys.length - 1 && Prefs.key-kind != account.kind;
+                            clicked => { Prefs.action("account:" + account.kind); }
+                        }
+                        if Prefs.key-kind == account.kind: KeyEntry { kind: account.kind; prompt: Prefs.key-prompt; }
+                    }
+                    Rectangle {
+                        height: 42px;
+                        Field {
+                            x: 16px;
+                            y: 0;
+                            width: parent.width - 32px;
+                            text: Prefs.server-url;
+                            placeholder: "Server address, e.g. https://openrouter.ai/api/v1 or http://localhost:1234/v1";
+                            accepted(t) => { Prefs.set-text("compatible_base_url", t); }
+                        }
+                    }
+                }
+                Text {
+                    text: "Keys are kept in Windows Credential Manager, never in Juno’s files.";
+                    color: Theme.tertiary;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
                 }
                 Text {
                     text: Prefs.settings-path;

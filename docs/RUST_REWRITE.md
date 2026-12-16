@@ -196,8 +196,18 @@ Each milestone ends with a parity check against the Python app on the benchmark 
      setup again; Skip setup and Esc work as in Python. Nothing is saved before Continue. Run again, it does not
      switch already tracked folders between everything and only new files (Python does). Checked: snapshots of each
      step in both themes, tests of the counts and estimates, a first start against an empty data folder.
-   - Still to do: Settings' AI tools page, chat-model accounts and API keys; reduce motion is saved
-     but the Rust panel's animations do not follow it yet.
+   - AI tools and accounts: done (`connect.rs`, `keys::put`/`delete`, `tools_ui.rs`). Settings → AI tools lists the
+     tools found on this PC (Claude Code and Codex through their own `mcp add`; Claude Desktop, Cursor, VS Code,
+     VS Code Insiders, Windsurf and Gemini CLI by changing only Juno's entry in their JSON file, keeping the original
+     once as `.before-juno` and leaving JSON with comments alone), checks after connecting that the tool can start
+     `juno.exe --mcp`, copies the entry for any other tool, and shows the tools that asked (Allowed / Remove) and the
+     latest requests. Ask Juno shows the Claude and ChatGPT plans (Sign in opens the CLI's own sign-in); Advanced →
+     API keys takes a key in a hidden field and stores it in Windows Credential Manager as Python's keyring does, so
+     both apps read each other's keys. Checked: `connect_parity.py`, 30 tool cases (6 JSON tools × 5 starting files,
+     add, remove, add again) byte for byte with backups, and 5 key checks across the two apps; the handshake against
+     the real server; snapshots. Still Python's: moving Alfred's entries over at start (`move_from_alfred` is ported
+     but not called), the diagnostics section; reduce motion is saved but the Rust panel's animations do not follow
+     it yet.
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 
 ## Building

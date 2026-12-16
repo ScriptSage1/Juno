@@ -117,9 +117,14 @@ pub fn prepare(home: &Path, runtime: Arc<Runtime>) {
     });
 }
 
+pub fn runtime() -> Option<Arc<Runtime>> {
+    PAGE.with_borrow(|p| p.runtime.clone())
+}
+
 /// Wires Prefs' callbacks to what they change (once, at start).
 pub fn install(ui: &Panel, hooks: Hooks) {
     HOOKS.with_borrow_mut(|h| *h = Some(hooks));
+    crate::tools_ui::install(ui);
     let prefs = ui.global::<Prefs>();
     let weak = ui.as_weak();
     prefs.on_set_bool({
@@ -250,6 +255,7 @@ pub fn fill(ui: &Panel) {
     let rows: Vec<ModelRow> = FILES.iter().map(|(key, title, caption)| model_row(key, title, caption, states.get(key).cloned().flatten())).collect();
     prefs.set_models(ModelRc::new(VecModel::from(rows)));
     prefs.set_settings_path(format!("Settings in {}", home.join("settings.json").display()).into());
+    crate::tools_ui::fill(ui);
 }
 
 fn duration_text(minutes: i64) -> String {
@@ -605,7 +611,9 @@ fn action(ui: &Panel, what: &str) {
             }
             fill(ui);
         }
-        _ => {}
+        _ => {
+            crate::tools_ui::action(ui, verb, key);
+        }
     }
 }
 
@@ -705,6 +713,7 @@ pub fn shown(ui: &Panel, open: bool) {
     });
     if open {
         notice(ui, "", false);
+        crate::tools_ui::refresh(ui);
         fill(ui);
     }
 }

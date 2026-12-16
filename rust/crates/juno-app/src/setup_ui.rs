@@ -62,6 +62,12 @@ pub fn showing() -> bool {
     SETUP.with_borrow(|s| s.showing)
 }
 
+/// Snapshots: put setup away between pictures, saving nothing.
+pub fn put_away(ui: &Panel) {
+    SETUP.with_borrow_mut(|s| s.showing = false);
+    ui.set_in_setup(false);
+}
+
 fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
