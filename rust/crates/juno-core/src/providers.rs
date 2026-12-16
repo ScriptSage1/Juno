@@ -130,13 +130,19 @@ pub trait Provider: Send + Sync {
 
 // ------------------------------------------------------------------- HTTP
 
-fn agent() -> ureq::Agent {
+/// Windows' own TLS with the system's certificates: ureq is built without its default TLS, so every agent that may
+/// reach an https address must say so, or the request fails.
+pub(crate) fn tls() -> ureq::tls::TlsConfig {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build()
+}
+
+fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(300)))
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
+        .tls_config(tls())
         .build()
         .into()
 }

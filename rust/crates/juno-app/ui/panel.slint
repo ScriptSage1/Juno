@@ -436,11 +436,22 @@ export component Panel inherits Window {
             width: 34px;
             height: 34px;
             border-radius: 10px;
-            background: in-settings ? Theme.fill : gear-touch.has-hover ? Theme.hover : transparent;
+            background: gear-touch.has-hover ? Theme.hover : transparent;
             Gear {
                 width: 18px;
                 height: 18px;
-                stroke: in-settings ? Theme.text : Theme.secondary;
+                stroke: Theme.secondary;
+                visible: !in-settings;
+            }
+            if in-settings: Path {
+                // in Settings the button closes it (the gear is already the title's icon)
+                width: 12px;
+                height: 12px;
+                viewbox-width: 12;
+                viewbox-height: 12;
+                commands: "M 1 1 L 11 11 M 11 1 L 1 11";
+                stroke: gear-touch.has-hover ? Theme.text : Theme.secondary;
+                stroke-width: 1.6px;
             }
             gear-touch := TouchArea { clicked => { root.toggle-settings(); } }
         }
@@ -491,7 +502,7 @@ export component Panel inherits Window {
                 selection-foreground-color: Theme.text;
                 single-line: true;
                 read-only: in-settings || in-setup;
-                visible: !in-setup;
+                visible: !in-setup && !in-settings;
                 edited => { root.edited(self.text); }
             }
             Text {
@@ -500,8 +511,8 @@ export component Panel inherits Window {
                 text: in-settings ? "Settings" : asking ? "Ask anything about your files" : "Search your files";
                 font-family: "Segoe UI Variable Display";
                 font-size: 22.5px;
-                color: Theme.tertiary;
-                visible: input.text == "" && !in-setup;
+                color: in-settings ? Theme.text : Theme.tertiary;
+                visible: (input.text == "" || in-settings) && !in-setup;
             }
         }
         Rectangle {

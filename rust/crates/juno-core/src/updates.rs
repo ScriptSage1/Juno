@@ -102,7 +102,7 @@ pub fn fetch(url: &str) -> Result<Value, String> {
     if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1:")) {
         return Err(format!("{url} is not an https address"));
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).tls_config(crate::providers::tls()).build().into();
     let mut response = agent
         .get(url)
         .header("User-Agent", "Juno")
@@ -219,5 +219,13 @@ mod tests {
         assert_eq!(check(&home, &older, true).unwrap(), None);
         assert!(fetch("http://example.com/releases").is_err());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The real GitHub API over https (network; run with --ignored): Windows' TLS is set up for Juno's agents.
+    #[test]
+    #[ignore]
+    fn github_answers_over_https() {
+        let found = fetch(RELEASES);
+        assert!(found.is_ok(), "{found:?}");
     }
 }

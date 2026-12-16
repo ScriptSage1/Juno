@@ -658,11 +658,15 @@ pub fn start_download(ui: &Panel, key: &str) {
                 });
             }
         };
-        let result = if key == models::ENGINE {
-            models::download_engine(&home, &mut progress, &cancel)
-        } else {
-            models::download(&home, &key, &mut progress, &cancel)
-        };
+        // a failure inside the download (even a panic) must reach the row, not leave it at "Downloading… 0 MB"
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if key == models::ENGINE {
+                models::download_engine(&home, &mut progress, &cancel)
+            } else {
+                models::download(&home, &key, &mut progress, &cancel)
+            }
+        }))
+        .unwrap_or_else(|_| Err(models::DownloadError::Failed("The download stopped unexpectedly. Try again.".into())));
         let _ = weak.upgrade_in_event_loop(move |ui| {
             PAGE.with_borrow_mut(|p| p.downloads.remove(&key));
             let title = FILES.iter().find(|f| f.0 == key).map(|f| f.1).unwrap_or("The file");

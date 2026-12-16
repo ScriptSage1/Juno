@@ -300,7 +300,13 @@ fn check_space(target: &Path, needed: u64) -> Result<(), DownloadError> {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(TIMEOUT)).timeout_recv_response(Some(TIMEOUT)).build().into()
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_connect(Some(TIMEOUT))
+        .timeout_recv_response(Some(TIMEOUT))
+        .tls_config(crate::providers::tls())
+        .build()
+        .into()
 }
 
 /// Why one address failed: an HTTP status, or anything else (the next address is tried either way).
