@@ -70,6 +70,15 @@ The release zip ships the EmbeddingGemma 2 text model (`models\embeddinggemma-2\
 its licence, `LICENSE-Apache-2.0.txt`, in the same folder. Use of the model must follow the
 [Gemma Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy). Juno is not affiliated with Google.
 
+## Reading text in pictures
+
+The Windows release reads text in pictures, videos and scans with three OCR models from
+[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (PP-OCRv6 detection and recognition, and the PP-OCR text
+direction classifier) as converted to ONNX by [RapidOCR](https://github.com/RapidAI/RapidOCR); both projects publish
+them under the Apache License 2.0. They ship in the `ocr` folder beside `Juno.exe`. The models run in
+[ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT License), built into `Juno.exe`, which uses
+`DirectML.dll` ([DirectML](https://github.com/microsoft/DirectML), MIT License) for the graphics card.
+
 ## Provider logos
 
 `juno/assets/logos/` holds the Claude, Anthropic and OpenAI marks as SVGs from

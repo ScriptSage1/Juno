@@ -1247,9 +1247,15 @@ fn main() {
         let runs = indexing.clone();
         move || runs.start()
     });
-    if at_sign_in {
-        // keep the sign-in shortcut current (it may point at an older build's arguments or icon)
-        let _ = std::thread::Builder::new().name("sign-in shortcut".into()).spawn(|| juno_core::startup::refresh(None));
+    if snapshot.is_none() {
+        // an installed Juno keeps its Start menu shortcut, and at sign-in its sign-in shortcut, current (they may
+        // point at the Python app or an older build)
+        let _ = std::thread::Builder::new().name("shortcuts".into()).spawn(move || {
+            let _ = juno_core::startup::start_menu_refresh();
+            if at_sign_in {
+                let _ = juno_core::startup::refresh(None);
+            }
+        });
     }
 
     if !hidden || first_run {

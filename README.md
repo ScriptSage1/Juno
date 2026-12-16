@@ -11,7 +11,7 @@
   <a href="https://github.com/ScriptSage1/Juno/releases/latest"><img src="https://img.shields.io/github/v/release/ScriptSage1/Juno?style=flat-square&label=release&color=ff7a59&labelColor=2b1638" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-ff7a59?style=flat-square&labelColor=2b1638" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/macOS-12%2B-ff7a59?style=flat-square&labelColor=2b1638" alt="macOS 12 or newer">
-  <img src="https://img.shields.io/badge/Python-3.11%2B-ffb38a?style=flat-square&labelColor=2b1638" alt="Python 3.11 or newer">
+  <img src="https://img.shields.io/badge/Windows_app-Rust-ffb38a?style=flat-square&labelColor=2b1638" alt="The Windows app is written in Rust">
   <img src="https://img.shields.io/badge/MCP-ready-ffb38a?style=flat-square&labelColor=2b1638" alt="Works with MCP clients">
 </p>
 
@@ -109,29 +109,48 @@ The installers are too large for the repository itself, so they live there rathe
 
 | Platform | File | Use it for |
 | --- | --- | --- |
-| 🪟 Windows 10/11 (64-bit) | `Juno-<version>-win64.zip` | Unzip and run `Juno.exe`. |
+| 🪟 Windows 10/11 (64-bit) | `Juno-<version>-win64.zip` | Unzip and run `Juno.exe` (about 90 MB). |
 | 🍎 macOS 12+ (Apple Silicon and Intel) | `Juno-<version>-macos-universal.dmg` | Open it and drag Juno to Applications. |
 | 🍎 macOS 12+ (Apple Silicon and Intel) | `Juno-<version>-macos-universal.zip` | Used by the one-line installer, `install.sh`. |
 
 ## Install on Windows
 
-The quickest way: download `Juno-<version>-win64.zip` from [Releases](https://github.com/ScriptSage1/Juno/releases),
-unzip it and run `Juno.exe`. It needs no Python, and search by meaning works straight away (the engine and search
-model come in the zip).
+Download `Juno-<version>-win64.zip` from [Releases](https://github.com/ScriptSage1/Juno/releases), unzip it somewhere it
+can stay (for example `%LOCALAPPDATA%\Programs\Juno`) and run `Juno.exe`. It needs no Python and no installer: the zip
+holds the app, the [llama.cpp](https://github.com/ggml-org/llama.cpp) engine and the models that read text in pictures.
+Juno adds itself to the Start menu the first time it starts.
+
+First-run setup asks which folders to search and offers two downloads, each checked by SHA-256: the search model
+(about 300 MB, for search by meaning) and the picture search model (about 1 GB, recommended, to find photos by what they
+show). Search by name and text works while they download, and both are also in Settings → Advanced → Model files.
+
+To remove Juno, run `Uninstall-Juno.cmd` in its folder. It asks before deleting your settings, index and saved keys, and
+never touches the files Juno searched.
 
 <details>
-<summary><b>From source</b></summary>
+<summary><b>Coming from Juno 0.1.0</b></summary>
 
-1. Install Python 3.11 or newer.
-2. Double-click `Setup-Juno.cmd`. It creates `.venv`, installs the requirements, adds Juno to the Start menu and starts it.
-3. In the first-run setup, leave **Download the search model (once)** on. Juno downloads what search by meaning needs
-   (about 340 MB): the pinned [llama.cpp](https://github.com/ggml-org/llama.cpp) engine and the EmbeddingGemma 2 search
-   model, each checked by SHA-256. Search by name and text works while it downloads. The same downloads, and the optional
-   picture model (about 1 GB), are in Settings → Advanced → Model files. Juno starts and stops the engine itself.
+0.1.0 was the Python app. 0.2.0 is the same app rewritten in Rust: it starts in a fraction of a second, uses less
+memory, and keeps your settings, search index and chats (they stay in `%LOCALAPPDATA%\Juno`). Quit the old Juno from its
+tray icon, delete its folder, and run the new `Juno.exe`. Two things to do once:
 
-To use your own llama.cpp build, set `JUNO_LLAMA_DIR` to its folder.
+- The 0.1.0 zip had the search model inside it. Download it again in Settings → Search (or Advanced → Model files).
+- If you connected AI tools, open Settings → AI tools and click **Update** next to each one.
 
-A folder build that needs no Python is made with `packaging\build.cmd` (see `packaging\README.md`).
+</details>
+
+<details>
+<summary><b>Build it yourself</b></summary>
+
+The Windows app is in `rust/` (see `docs/RUST_REWRITE.md`). Build it with `rust\cargo.cmd build --release` (it sets up
+the Visual Studio tools that MuPDF's C code needs), then make the release folder and zip:
+
+```
+python packaging\build-windows.py --llama <llama.cpp b12318 Vulkan folder> --ocr <folder with the OCR models>
+```
+
+The Python app in `juno/` still runs on Windows from source (`Setup-Juno.cmd`, Python 3.11 or newer), and it is
+what the Mac build packages.
 
 </details>
 
@@ -238,7 +257,8 @@ if even that does not fit. Change the share with `"memory_limit_percent"` in `se
 
 ## Use
 
-- **Track folders:** Settings → Tracked folders → Track folder…. New, changed and deleted files are picked up automatically.
+- **Track folders:** Settings → Folders → Add a folder… (on a Mac: Settings → Tracked folders → Track folder…). New,
+  changed and deleted files are picked up automatically.
   For privacy Juno won't track whole drives, your user folder, Windows, Program Files or AppData, and it skips hidden
   files and anything that looks like keys or passwords.
 - **Search:** type, then Enter to open.
@@ -250,14 +270,15 @@ if even that does not fit. Change the share with `"memory_limit_percent"` in `se
 | --- | --- | --- |
 | Open Juno | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>L</kbd> | <kbd>⌥</kbd>+<kbd>Space</kbd> |
 | Open the selected result | <kbd>Enter</kbd> | <kbd>Enter</kbd> |
-| Filter by kind | <kbd>Alt</kbd>+<kbd>1</kbd> … <kbd>Alt</kbd>+<kbd>7</kbd> | <kbd>⌥</kbd>+<kbd>1</kbd> … <kbd>⌥</kbd>+<kbd>7</kbd> |
-| Filter by date | <kbd>Alt</kbd>+<kbd>D</kbd> | <kbd>⌥</kbd>+<kbd>D</kbd> |
-| Ask | <kbd>Ctrl</kbd>+<kbd>2</kbd> or <kbd>Tab</kbd> | <kbd>⌘</kbd>+<kbd>2</kbd> or <kbd>Tab</kbd> |
-| Settings | <kbd>Ctrl</kbd>+<kbd>4</kbd> | <kbd>⌘</kbd>+<kbd>4</kbd> |
+| Show it in its folder | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | |
+| Filter by kind | not yet in the Rust app | <kbd>⌥</kbd>+<kbd>1</kbd> … <kbd>⌥</kbd>+<kbd>7</kbd> |
+| Filter by date | not yet in the Rust app | <kbd>⌥</kbd>+<kbd>D</kbd> |
+| Ask | <kbd>Tab</kbd> | <kbd>⌘</kbd>+<kbd>2</kbd> or <kbd>Tab</kbd> |
+| New chat, chat history | <kbd>Ctrl</kbd>+<kbd>N</kbd>, <kbd>Ctrl</kbd>+<kbd>H</kbd> | |
+| Settings | <kbd>Ctrl</kbd>+<kbd>,</kbd> | <kbd>⌘</kbd>+<kbd>4</kbd> |
 | Hide the panel | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
 
-On Windows, if <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>L</kbd> is taken Juno falls back to <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>K</kbd>
-or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>A</kbd>. Change it in Settings. On a Mac the same keys use <kbd>⌘</kbd> for
+On Windows, change the shortcut in Settings → General (or in setup). On a Mac the same keys use <kbd>⌘</kbd> for
 <kbd>Ctrl</kbd> and <kbd>⌥</kbd> for <kbd>Alt</kbd>, and Juno sits in the menu bar instead of the tray.
 
 ## Connect AI tools (MCP)
@@ -270,9 +291,9 @@ Restart the tool if it is open. For any other MCP tool, **Copy** gives the entry
 
 ```json
 { "mcpServers": { "juno": {
-  "command": "C:\\path\\to\\Juno\\.venv\\Scripts\\pythonw.exe",
-  "args": ["-m", "juno", "--mcp"],
-  "env": { "PYTHONPATH": "C:\\path\\to\\Juno" } } } }
+  "command": "C:\\Users\\you\\AppData\\Local\\Programs\\Juno\\Juno.exe",
+  "args": ["--mcp"],
+  "env": {} } } }
 ```
 
 Read-only tools, for tracked folders only:
@@ -288,19 +309,27 @@ search, and logs every call to `mcp_calls.jsonl`.
 
 ## Command line
 
+From a source checkout, the Python app:
+
 ```
 python -m juno --track "C:\Users\me\Documents\Reports"
 python -m juno --search "budget approved"
 python -m juno --status
 ```
 
+The Rust build has `juno-rs` for the same work (`juno-rs index`, `juno-rs search "budget approved"`); run it without
+arguments for the list.
+
 <p align="center"><img src="docs/readme/divider.svg" width="880" alt=""></p>
 
 ## Development
 
 ```
+rust\cargo.cmd test --release
 .venv\Scripts\python -m unittest discover -s tests -v
 ```
+
+`rust/parity/` holds the scripts that compare the Rust app with the Python one on the same files.
 
 Data, settings, index and logs live in `%LOCALAPPDATA%\Juno` (override with `JUNO_HOME`).
 Search is SQLite FTS5 (BM25) plus EmbeddingGemma 2 vectors, merged by reciprocal-rank fusion; `juno/rag.py` describes how answers are built.
@@ -309,10 +338,12 @@ Search is SQLite FTS5 (BM25) plus EmbeddingGemma 2 vectors, merged by reciprocal
 
 | Path | What it is |
 | --- | --- |
-| `juno/` | The app, shared by Windows and macOS. `juno/macos.py` (system settings) and `juno/macdialog.py` (native dialogs) are Mac only. |
+| `rust/` | The Windows app in Rust: `juno-core` (indexing, search, answers, the MCP server), `juno-app` (the panel, in Slint) and `juno-cli` (`juno-rs`). |
+| `juno/` | The Python app: what the Mac build packages, and the reference the Rust app is checked against. `juno/macos.py` (system settings) and `juno/macdialog.py` (native dialogs) are Mac only. |
 | `install.sh` | Mac installer and updater: downloads the newest `.zip` from Releases, or installs a `.dmg`/`.zip` you pass it. |
 | `packaging/build-mac.sh` | Builds `Juno.app` on a Mac and makes the `.dmg` and `.zip`. |
-| `packaging/build.cmd` | Builds the Windows folder and zip. |
+| `packaging/build-windows.py` | Makes the Windows release folder and zip from the Rust build. |
+| `packaging/build.cmd` | Builds the Python app's Windows folder (before 0.2.0). |
 | `.github/workflows/release-mac.yml` | Builds the Mac `.dmg` and `.zip` on GitHub and attaches them to the release when a `v*` tag is pushed. |
 | `tests/` | Unit tests (`tests/test_hotkey.py` covers the Mac shortcuts). |
 | `docs/` | The project site, plus the README's images (`docs/readme/` holds the pixel-art banner, icons and dividers). |
@@ -331,6 +362,10 @@ runners, joins them into one universal `Juno.app`, ad-hoc signs it (`codesign --
 the build only). To build on a Mac yourself, run `packaging/build-mac.sh build` on an Apple Silicon Mac and on an Intel
 Mac, put both `build/mac/dist-*` folders on one of them, then run `packaging/build-mac.sh assemble <version>`. A build
 with only one CPU runs on that kind of Mac only.
+
+The Windows zip is built on a Windows PC (see [Build it yourself](#install-on-windows)) and attached to the same release:
+`gh release upload v1.2.3 dist\Juno-1.2.3-win64.zip`. Set the version in `rust/Cargo.toml` first; the app compares it
+with the newest release to say when a newer Juno is out.
 
 <p align="center"><img src="docs/readme/divider.svg" width="880" alt=""></p>
 

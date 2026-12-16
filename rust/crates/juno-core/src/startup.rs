@@ -5,8 +5,10 @@
 //! while Juno was not running. The Python app writes the same Juno.lnk (pointing at its own Python), so turning this
 //! on replaces the Python app's sign-in shortcut and the other way round: one Juno starts at sign-in.
 //!
-//! Not ported yet (packaging, milestone 7): the macOS LaunchAgent, the Start menu shortcut, the notification app ID,
-//! the relaunch from a packaged app's redirected AppData, and the Alfred.lnk migration.
+//! An installed Juno (not a development build under target\) also keeps its Start menu shortcut (start_menu_refresh).
+//!
+//! Not ported yet: the macOS LaunchAgent, the notification app ID, the relaunch from a packaged app's redirected
+//! AppData, and the Alfred.lnk migration.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -46,6 +48,34 @@ pub fn wanted() -> Link {
 
 fn link_path(folder: Option<&Path>) -> PathBuf {
     folder.map(Path::to_path_buf).unwrap_or_else(startup_folder).join(NAME)
+}
+
+/// Juno's Start menu shortcut.
+pub fn start_menu_link() -> PathBuf {
+    startup_folder().parent().map(Path::to_path_buf).unwrap_or_default().join(NAME)
+}
+
+/// A development build (target\release, target\debug) leaves the Start menu alone.
+fn development_build(program: &Path) -> bool {
+    let parts: Vec<String> = program.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    parts.windows(2).any(|w| w[0] == "target" && (w[1] == "release" || w[1] == "debug"))
+}
+
+/// Writes the Start menu shortcut when it is missing or starts another program (the Python app's, an older copy):
+/// an installed Juno is in the Start menu as the Python app was. True when it was written.
+pub fn start_menu_refresh() -> Result<bool, String> {
+    let program = program();
+    if development_build(&program) || !program.is_file() {
+        return Ok(false);
+    }
+    let link = start_menu_link();
+    if link.is_file() && shortcut::read(&link).is_ok_and(|found| shortcut::same(&found.target, &program) && found.arguments.is_empty()) {
+        return Ok(false);
+    }
+    let target = program.to_string_lossy().into_owned();
+    let folder = program.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    shortcut::write(&link, &Link { target: target.clone(), arguments: String::new(), workdir: folder, icon: target, icon_index: 0, show: 1, description: "Juno".into() })?;
+    Ok(true)
 }
 
 /// True when a shortcut starts this Juno (the Python app's test: the same program and working folder).

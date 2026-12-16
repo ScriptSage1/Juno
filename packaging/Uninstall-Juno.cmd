@@ -18,8 +18,8 @@ if errorlevel 2 goto :cancelled
 echo.
 echo  Stopping Juno...
 taskkill /im Juno.exe /f >nul 2>&1
-rem Only the search engine copies Juno started from its own data folder, never another program's.
-powershell -NoProfile -Command "Get-Process llama-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ($env:LOCALAPPDATA + '\Juno\*') } | Stop-Process -Force" >nul 2>&1
+rem Only the search engine copies Juno started (from its data folder or this folder), never another program's.
+powershell -NoProfile -Command "Get-Process llama-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ($env:LOCALAPPDATA + '\Juno\*') -or $_.Path -like ($env:HERE + '*') } | Stop-Process -Force" >nul 2>&1
 timeout /t 2 /nobreak >nul
 
 echo  Removing shortcuts...
