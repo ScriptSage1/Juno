@@ -66,6 +66,8 @@ DEFAULTS = {
     'sidebar_collapsed': False,
     # Start with Windows: turned on once at first launch; after that only the Settings switch changes it.
     'start_with_windows_configured': False,
+    # Once a day, ask GitHub whether a newer Juno is released and say so once per version (the Rust app does the asking).
+    'check_updates': True,
 }
 # Files of the app before M13 (when Juno was still called Alfred), moved aside by retire_legacy.
 LEGACY_FILES = ('settings.json', 'alfred.sqlite', 'alfred.sqlite-wal', 'alfred.sqlite-shm', 'claude-code-runs')

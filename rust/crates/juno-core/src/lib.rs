@@ -23,6 +23,7 @@ pub mod settings;
 pub mod shortcut;
 pub mod startup;
 pub mod text;
+pub mod updates;
 pub mod vision;
 pub mod watcher;
 

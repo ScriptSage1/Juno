@@ -54,6 +54,8 @@ pub struct Settings {
     /// The share of memory Juno plans to stay within; None (the default off the Mac): no limit.
     pub memory_limit_percent: Option<u64>,
     pub picture_search: bool,
+    /// Once a day, look for a newer Juno release (crate::updates) and say so once per version.
+    pub check_updates: bool,
     /// Ask Juno: which provider writes answers (local | claude_code | codex | anthropic | openai | compatible) and its model.
     pub provider: String,
     pub model: String,
@@ -124,6 +126,7 @@ impl Settings {
             memory_limit_percent: whole("memory_limit_percent").filter(|n| *n > 0).map(|n| n as u64)
                 .or(if cfg!(target_os = "macos") { Some(25) } else { None }),
             picture_search: flag("picture_search", true),
+            check_updates: flag("check_updates", true),
             provider: text("provider", "local").replace("ollama", "local"),
             model: if raw.get("provider").and_then(Value::as_str) == Some("ollama") { String::new() } else { text("model", "") },
             compatible_base_url: text("compatible_base_url", ""),
@@ -202,6 +205,7 @@ pub fn defaults() -> Map<String, Value> {
         "hotkey": hotkey,
         "sidebar_collapsed": false,
         "start_with_windows_configured": false,
+        "check_updates": true,
     });
     value.as_object().cloned().unwrap_or_default()
 }

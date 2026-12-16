@@ -167,7 +167,15 @@ Each milestone ends with a parity check against the Python app on the benchmark 
      does (the two apps share it): config.DEFAULTS' keys only, in their order, old keys migrated, json.dumps(indent=2)
      with non-ASCII escaped and Windows line endings, through settings.tmp. `juno-rs settings [set KEY=JSON...]`.
      Parity: `rust/parity/settings_parity.py`, 15 cases (three starting files × five sets of changes): byte for byte.
-   - Still to do: first-run setup, Settings, and a notice when a newer Juno is released (new; the Python app has none).
+   - Notice of a newer Juno: done (new; the Python app has none). `juno-core::updates` asks GitHub for Juno's releases
+     at most once a day (settings' `check_updates`, on by default; config.DEFAULTS has the key too, so both apps keep
+     it), takes the newest finished release whose tag is a version (drafts, pre-releases, test tags and the model
+     release are left out), and announces each version once (JUNO_HOME\updates.json). The app checks hourly from a
+     minute after start; a newer release shows a Windows notification from the tray icon ("Juno 0.2.0 is available")
+     and puts "Get Juno 0.2.0…" at the top of the tray menu: both open the release page. Juno never installs anything.
+     Checked: three tests (version order, which release counts, once a day and once per version against a local
+     server) and the app against a local server (JUNO_UPDATES_URL): GitHub asked once, Windows showed the notice.
+   - Still to do: first-run setup and Settings (with a "Check for updates" switch on General).
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 
 ## Building

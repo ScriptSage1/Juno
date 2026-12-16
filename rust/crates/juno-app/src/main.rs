@@ -17,6 +17,7 @@ slint::include_modules!();
 
 mod ask;
 mod indexing;
+mod updates;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -707,6 +708,12 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
     std::mem::forget(timer);
 }
 
+thread_local! {
+    /// The tray menu, for "Get Juno X…" (UI thread only).
+    static UPDATE_MENU: RefCell<Option<tray_icon::menu::Menu>> = const { RefCell::new(None) };
+}
+const GET_UPDATE: &str = "get-update";
+
 fn main() {
     let started = Instant::now();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -976,11 +983,45 @@ fn main() {
     let quit_item = tray_icon::menu::MenuItem::new("Quit Juno", true, None);
     let _ = menu.append_items(&[&open_item, &quit_item]);
     let (open_id, quit_id) = (open_item.id().clone(), quit_item.id().clone());
-    let mut tray = tray_icon::TrayIconBuilder::new().with_tooltip("Juno").with_menu(Box::new(menu));
+    let mut tray = tray_icon::TrayIconBuilder::new().with_tooltip("Juno").with_menu(Box::new(menu.clone()));
     if let Some(icon) = tray_icon_image() {
         tray = tray.with_icon(icon);
     }
     let _tray = tray.build().ok();
+    #[cfg(windows)]
+    let tray_window = _tray.as_ref().map(|t| t.window_handle() as isize);
+    #[cfg(windows)]
+    if let Some(window) = tray_window {
+        updates::tray::listen(window as _);
+    }
+    // A newer Juno: a notification from the tray icon, once per version, and "Get Juno X…" at the top of its menu.
+    if snapshot.is_none() && measure.is_none() {
+        let weak = ui.as_weak();
+        updates::watch(home.clone(), move |release| {
+            let _ = weak.upgrade_in_event_loop(move |_| {
+                #[cfg_attr(not(windows), allow(unused_variables))]
+                let (title, text) = updates::words(&release);
+                #[cfg(windows)]
+                if let Some(window) = tray_window {
+                    if !updates::tray::notify(window as _, &title, &text) {
+                        eprintln!("Windows did not show the notice: {title}");
+                    }
+                }
+                UPDATE_MENU.with_borrow(|menu| {
+                    if let Some(menu) = menu {
+                        if let Some(old) = menu.items().into_iter().find(|i| i.id() == &tray_icon::menu::MenuId::new(GET_UPDATE)) {
+                            if let Some(old) = old.as_menuitem() {
+                                let _ = menu.remove(old);
+                            }
+                        }
+                        let item = tray_icon::menu::MenuItem::with_id(GET_UPDATE, format!("Get Juno {}…", release.version), true, None);
+                        let _ = menu.insert(&item, 0);
+                    }
+                });
+            });
+        });
+    }
+    UPDATE_MENU.with_borrow_mut(|m| *m = Some(menu));
     tray_icon::menu::MenuEvent::set_event_handler(Some(std::sync::Arc::new({
         let weak = ui.as_weak();
         move |event: tray_icon::menu::MenuEvent| {
@@ -988,6 +1029,8 @@ fn main() {
                 let _ = slint::invoke_from_event_loop(|| {
                     let _ = slint::quit_event_loop();
                 });
+            } else if event.id == tray_icon::menu::MenuId::new(GET_UPDATE) {
+                updates::open_page();
             } else if event.id == open_id {
                 let _ = weak.upgrade_in_event_loop(|ui| show_panel(&ui));
             }
