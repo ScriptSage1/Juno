@@ -3,7 +3,8 @@
 
 import { Theme, PillButton } from "kit.slint";
 import { Prefs, SettingsView, ModelRow, FolderRow } from "settings.slint";
-export { Theme, Prefs, ModelRow, FolderRow }
+import { Setup, SetupView, SetupFolder } from "setup.slint";
+export { Theme, Prefs, ModelRow, FolderRow, Setup, SetupFolder }
 
 export struct Row {
     header: bool,
@@ -315,6 +316,9 @@ export component Panel inherits Window {
     // ---- Settings (settings.slint): the bar reads "Settings" and the panel shows its pages
     in property <bool> in-settings;
     callback toggle-settings();
+    // ---- the first-run setup (setup.slint): the bar shows the step's title
+    in property <bool> in-setup;
+    in property <string> setup-title;
 
     // ---- Ask Juno
     in property <bool> asking;            // the panel is in Ask mode (Tab switches)
@@ -398,14 +402,14 @@ export component Panel inherits Window {
             width: 20px;
             height: 20px;
             stroke: Theme.secondary;
-            visible: !asking && !in-settings;
+            visible: !asking && !in-settings && !in-setup;
         }
         Sparkle {
             x: 24px;
             y: (bar-height - self.height) / 2;
             width: 20px;
             height: 20px;
-            visible: asking && !in-settings;
+            visible: asking && !in-settings && !in-setup;
         }
         Gear {
             x: 24px;
@@ -415,8 +419,18 @@ export component Panel inherits Window {
             stroke: Theme.secondary;
             visible: in-settings;
         }
+        if in-setup: Text {
+            x: 24px;
+            y: (bar-height - self.height) / 2;
+            text: setup-title;
+            color: Theme.text;
+            font-family: "Segoe UI Variable Display";
+            font-size: 21px;
+            font-weight: 600;
+        }
         Rectangle {
             // Settings, at the right of the bar
+            visible: !in-setup;
             x: parent.width - self.width - 16px;
             y: (bar-height - self.height) / 2;
             width: 34px;
@@ -436,6 +450,11 @@ export component Panel inherits Window {
             width: parent.width - 58px - 64px;
             height: bar-height;
             capture-key-pressed(event) => {
+                if in-setup {
+                    if event.text == Key.Return { Setup.forward(); return accept; }
+                    if event.text == Key.Escape { root.escape(); return accept; }
+                    return reject;
+                }
                 if event.modifiers.control && event.text == "," { root.toggle-settings(); return accept; }
                 if in-settings {
                     if event.text == Key.Escape { root.escape(); return accept; }
@@ -471,7 +490,8 @@ export component Panel inherits Window {
                 selection-background-color: Theme.selection;
                 selection-foreground-color: Theme.text;
                 single-line: true;
-                read-only: in-settings;
+                read-only: in-settings || in-setup;
+                visible: !in-setup;
                 edited => { root.edited(self.text); }
             }
             Text {
@@ -481,7 +501,7 @@ export component Panel inherits Window {
                 font-family: "Segoe UI Variable Display";
                 font-size: 22.5px;
                 color: Theme.tertiary;
-                visible: input.text == "";
+                visible: input.text == "" && !in-setup;
             }
         }
         Rectangle {
@@ -498,7 +518,7 @@ export component Panel inherits Window {
         body := Rectangle {
             y: bar-height + 1px;
             height: full-height - bar-height - 1px - 34px;
-            visible: panel-height > bar-height + 4px && !in-settings;
+            visible: panel-height > bar-height + 4px && !in-settings && !in-setup;
 
             list := Flickable {
                 x: 8px;
@@ -620,7 +640,7 @@ export component Panel inherits Window {
         ask := Rectangle {
             y: bar-height + 1px;
             height: full-height - bar-height - 1px - 34px;
-            visible: asking && !in-settings && panel-height > bar-height + 4px;
+            visible: asking && !in-settings && !in-setup && panel-height > bar-height + 4px;
             HorizontalLayout {
                 // the chat's bar: history, title, new chat
                 y: 8px;
@@ -751,6 +771,11 @@ export component Panel inherits Window {
         }
 
         // ---- Settings
+        if in-setup: SetupView {
+            y: bar-height + 1px;
+            width: parent.width;
+            height: full-height - bar-height - 1px;
+        }
         if in-settings: SettingsView {
             y: bar-height + 1px;
             width: parent.width;
@@ -761,7 +786,7 @@ export component Panel inherits Window {
         footer := Rectangle {
             y: full-height - 34px;
             height: 34px;
-            visible: panel-height > bar-height + 4px;
+            visible: panel-height > bar-height + 4px && !in-setup;
             Rectangle {
                 x: 20px;
                 y: (parent.height - self.height) / 2;

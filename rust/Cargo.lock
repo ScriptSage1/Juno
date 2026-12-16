@@ -2973,6 +2973,7 @@ name = "juno-app"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "dunce",
  "global-hotkey",
  "image",
  "juno-core",

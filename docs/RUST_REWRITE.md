@@ -187,7 +187,16 @@ Each milestone ends with a parity check against the Python app on the benchmark 
      count from the next start of Juno. A folder inside or around a tracked one is refused for now (Python moves the
      files over: index.adopt, not ported). Checked: snapshots of every page in both themes, tests for the shortcut's
      spelling, the steps, and tracking and untracking folders.
-   - Still to do: first-run setup; Settings' AI tools page, chat-model accounts and API keys; reduce motion is saved
+   - First-run setup: done (`ui/setup.slint`, `setup_ui.rs`), three steps as in the Python app: the folders to search
+     (Documents, Desktop, Downloads and Pictures where Windows keeps them, with file counts; another folder; everything
+     or only new files from now on, with the time estimate and the large-folder hint), the search model and the
+     picture search model (both on by default; pictures carry a "Recommended" badge and say what they find), and the
+     shortcut (keycaps that answer when it is pressed, change it there) with start at sign-in. It shows at the first
+     run (setup not done, no folder tracked; a Juno that tracks folders is marked as set up), and from General → Run
+     setup again; Skip setup and Esc work as in Python. Nothing is saved before Continue. Run again, it does not
+     switch already tracked folders between everything and only new files (Python does). Checked: snapshots of each
+     step in both themes, tests of the counts and estimates, a first start against an empty data folder.
+   - Still to do: Settings' AI tools page, chat-model accounts and API keys; reduce motion is saved
      but the Rust panel's animations do not follow it yet.
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 

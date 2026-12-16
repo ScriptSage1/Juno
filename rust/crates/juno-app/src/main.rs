@@ -19,6 +19,7 @@ mod ask;
 mod dialogs;
 mod indexing;
 mod settings_ui;
+mod setup_ui;
 mod updates;
 
 use std::cell::{Cell, RefCell};
@@ -681,12 +682,14 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
         ("light", "3_words", "invoice total due"),
         ("light", "4_none", "bankers algorithm"),
     ];
+    const SETUP_STEPS: [&str; 3] = ["12_setup_folders", "13_setup_models", "14_setup_shortcut"];
     const PAGES: [&str; 5] = ["7_settings_general", "8_settings_folders", "9_settings_search", "10_settings_ask", "11_settings_advanced"];
     let steps: Vec<(&str, &str, &str)> =
         steps.into_iter().flat_map(|step| match step.1 {
             "4_none" => {
                 let mut more = vec![step, (step.0, "5_ask", ""), (step.0, "6_answer", "")];
                 more.extend(PAGES.iter().map(|page| (step.0, *page, "")));
+                more.extend(SETUP_STEPS.iter().map(|page| (step.0, *page, "")));
                 more
             }
             _ => vec![step],
@@ -699,6 +702,13 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
     let prepare = move |ui: &Panel, step: usize| {
         let (theme, name, query) = steps[step];
         ui.global::<Theme>().set_choice(theme.into());
+        if let Some(step) = SETUP_STEPS.iter().position(|p| *p == name) {
+            if step == 0 {
+                setup_ui::start(ui);
+            }
+            setup_ui::show_step(ui, step); // without Continue: nothing is tracked or downloaded
+            return;
+        }
         if let Some(page) = PAGES.iter().position(|p| *p == name) {
             show_settings(ui, true);
             ui.global::<Prefs>().set_page(page as i32);
@@ -751,7 +761,7 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
 
 /// Settings opens (true) or closes; closing goes back to search with what was typed before.
 fn show_settings(ui: &Panel, open: bool) {
-    if ui.get_in_settings() == open {
+    if ui.get_in_settings() == open || (open && setup_ui::showing()) {
         return;
     }
     if open {
@@ -1082,7 +1092,11 @@ fn main() {
         let weak = ui.as_weak();
         move |event: global_hotkey::GlobalHotKeyEvent| {
             if event.state == global_hotkey::HotKeyState::Pressed {
-                let _ = weak.upgrade_in_event_loop(|ui| toggle(&ui));
+                let _ = weak.upgrade_in_event_loop(|ui| {
+                    if !(STATE.with_borrow(|s| s.open) && setup_ui::shortcut_pressed(&ui)) {
+                        toggle(&ui);
+                    }
+                });
             }
         }
     }));
@@ -1212,11 +1226,13 @@ fn main() {
             let weak = ui.as_weak();
             move || {
                 if let Some(ui) = weak.upgrade() {
-                    ui.global::<Prefs>().set_notice("First-run setup is not in the Rust app yet".into());
+                    setup_ui::start(&ui);
                 }
             }
         }),
     });
+    setup_ui::install(&ui);
+    let first_run = setup_ui::start_if_needed(&ui);
     let catch_up = Timer::default();
     catch_up.start(TimerMode::SingleShot, if at_sign_in { juno_core::startup::TASK_DELAY } else { Duration::from_millis(700) }, {
         let runs = indexing.clone();
@@ -1227,7 +1243,7 @@ fn main() {
         let _ = std::thread::Builder::new().name("sign-in shortcut".into()).spawn(|| juno_core::startup::refresh(None));
     }
 
-    if !hidden {
+    if !hidden || first_run {
         show_panel(&ui);
     }
     slint::run_event_loop_until_quit().expect("event loop");

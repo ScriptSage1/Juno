@@ -1,0 +1,410 @@
+// The first-run setup (SetupView in juno/ui.py): three steps in the panel, one decision each. The bar shows the step's
+// title; the footer has "Skip setup", the step dots, Back and one primary button (Enter). The app (setup_ui.rs) fills
+// Setup and acts on its callbacks.
+
+import { Theme, PillButton, Toggle, LinkButton } from "kit.slint";
+import { Prefs, HotkeyBox } from "settings.slint";
+
+// A folder offered in step 1.
+export struct SetupFolder {
+    name: string,
+    path: string,
+    count: string,      // "1,234 files", "counting…", "Tracked"
+    ticked: bool,
+    tracked: bool,      // already tracked: ticked and fixed
+}
+
+export global Setup {
+    in property <int> step;
+    in property <string> primary;           // "Continue", "Continue without folders", "Start searching"
+    // step 1
+    in property <[SetupFolder]> folders;
+    in property <bool> only-new;
+    in property <string> everything-note;   // "All 1,234 files become searchable. About 2 minutes."
+    in property <bool> large-hint;
+    // step 2
+    in property <bool> meaning-ready;
+    in property <string> download-title;
+    in property <bool> download;
+    in property <bool> pictures-ready;
+    in property <string> pictures-title;
+    in property <bool> pictures;
+    // step 3
+    in property <[string]> keys;            // the shortcut's keys, for the keycaps
+    in property <bool> tried;               // the shortcut was pressed while step 3 showed
+    in property <bool> start-login;
+
+    callback tick(int, bool);
+    callback choose-only-new(bool);
+    callback add-folder();
+    callback set-download(bool);
+    callback set-pictures(bool);
+    callback set-start-login(bool);
+    callback forward();
+    callback back();
+    callback skip();
+}
+
+component CheckBox inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: checked ? Theme.accent : transparent;
+    border-width: checked ? 0 : 1.5px;
+    border-color: Theme.tertiary;
+    opacity: enabled ? 1 : 0.5;
+    if checked: Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M2.5 6.3 L5 8.8 L9.8 3.4";
+        fill: transparent;
+        stroke: Theme.accent-text;
+        stroke-width: 1.8px;
+    }
+    TouchArea {
+        enabled: enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+component Radio inherits Rectangle {
+    in property <bool> checked;
+    in property <string> text;
+    in property <string> note;
+    callback clicked();
+    height: lines.preferred-height;
+    Rectangle {
+        x: 0;
+        y: 2px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        border-width: checked ? 5px : 1.5px;
+        border-color: checked ? Theme.accent : Theme.tertiary;
+    }
+    lines := VerticalLayout {
+        x: 28px;
+        width: parent.width - 28px;
+        spacing: 1px;
+        Text { text: root.text; color: Theme.text; font-size: 13px; font-weight: 600; }
+        Text { text: note; color: Theme.secondary; font-size: 11.5px; wrap: word-wrap; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Card inherits Rectangle {
+    border-radius: 12px;
+    background: Theme.card;
+    height: rows.preferred-height;
+    rows := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        @children
+    }
+}
+
+component SwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> caption;
+    in property <string> badge;
+    in property <bool> checked;
+    callback toggled(bool);
+    height: max(48px, texts.preferred-height + 16px);
+    texts := VerticalLayout {
+        x: 0;
+        width: parent.width - 60px;
+        alignment: center;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Text { text: title; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+            if badge != "": Rectangle {
+                width: badge-text.preferred-width + 14px;
+                height: 18px;
+                border-radius: 9px;
+                background: Theme.selection;
+                badge-text := Text { text: badge; color: Theme.accent; font-size: 10.5px; font-weight: 700; }
+            }
+        }
+        Text { text: caption; color: Theme.secondary; font-size: 11.5px; wrap: word-wrap; }
+    }
+    Toggle {
+        x: parent.width - self.width;
+        y: (parent.height - self.height) / 2;
+        checked: root.checked;
+        toggled(on) => { root.toggled(on); }
+    }
+}
+
+component Ready inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 8px;
+    alignment: start;
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: Theme.green;
+        Path {
+            width: 12px;
+            height: 12px;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            commands: "M2.5 6.3 L5 8.8 L9.8 3.4";
+            fill: transparent;
+            stroke: #ffffff;
+            stroke-width: 1.8px;
+        }
+    }
+    Text { text: root.text; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+}
+
+export component SetupView inherits Rectangle {
+    // ---- the steps
+    Rectangle {
+        x: 30px;
+        y: 12px;
+        width: parent.width - 60px;
+        height: parent.height - 12px - 50px;
+
+        // ---------------------------------------------------- 1: folders
+        if Setup.step == 0: VerticalLayout {
+            spacing: 10px;
+            alignment: start;
+            Text { text: "You can change these later in Settings."; color: Theme.secondary; font-size: 13px; }
+            Card {
+                for folder[i] in Setup.folders: Rectangle {
+                    height: 38px;
+                    CheckBox {
+                        x: 0;
+                        y: (parent.height - self.height) / 2;
+                        checked: folder.ticked;
+                        enabled: !folder.tracked;
+                        toggled(on) => { Setup.tick(i, on); }
+                    }
+                    Text {
+                        x: 30px;
+                        width: 130px;
+                        text: folder.name;
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 166px;
+                        width: parent.width - 166px - 110px;
+                        text: folder.path;
+                        color: Theme.tertiary;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: parent.width - self.width;
+                        width: 100px;
+                        text: folder.count;
+                        color: Theme.secondary;
+                        font-size: 11.5px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    if i > 0: Rectangle { y: 0; height: 1px; background: Theme.separator; }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                LinkButton { text: "Add another folder…"; clicked => { Setup.add-folder(); } }
+            }
+            Text { text: "Which files should Juno index?"; color: Theme.text; font-size: 13px; font-weight: 600; }
+            Card {
+                VerticalLayout {
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 10px;
+                    Radio {
+                        checked: !Setup.only-new;
+                        text: "Everything in them";
+                        note: Setup.everything-note;
+                        clicked => { Setup.choose-only-new(false); }
+                    }
+                    Radio {
+                        checked: Setup.only-new;
+                        text: "Only new files from now on";
+                        note: "Files already there are found by name only.";
+                        clicked => { Setup.choose-only-new(true); }
+                    }
+                    if Setup.large-hint: Text {
+                        text: "Large folder: starting with new files is quicker.";
+                        color: Theme.accent;
+                        font-size: 11.5px;
+                    }
+                }
+            }
+            Text {
+                text: "Your files are read on this PC and never leave it.";
+                color: Theme.secondary;
+                font-size: 11.5px;
+            }
+        }
+
+        // ------------------------------------- 2: search by meaning and pictures
+        if Setup.step == 1: VerticalLayout {
+            spacing: 12px;
+            alignment: start;
+            Text {
+                text: "Find files by what they are about, and photos by what they show — not only the words in them.";
+                color: Theme.secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            if !Setup.meaning-ready: Card {
+                SwitchRow {
+                    title: Setup.download-title;
+                    caption: "Optional: name and text search work without it.";
+                    checked: Setup.download;
+                    toggled(on) => { Setup.set-download(on); }
+                }
+            }
+            if Setup.meaning-ready: VerticalLayout {
+                spacing: 2px;
+                Ready { text: "Search by meaning is ready"; }
+                Text { x: 26px; text: "The search model is already on this PC."; color: Theme.secondary; font-size: 11.5px; }
+            }
+            if !Setup.pictures-ready: Card {
+                SwitchRow {
+                    title: Setup.pictures-title;
+                    caption: "Find photos and screenshots by describing them, like “dog on a beach” or “receipt from a café”. Without it, pictures are found by name and by the text in them only.";
+                    badge: "Recommended";
+                    checked: Setup.pictures;
+                    toggled(on) => { Setup.set-pictures(on); }
+                }
+            }
+            if !Setup.pictures-ready && !Setup.pictures: Text {
+                text: "You can download it later in Settings → Advanced → Model files.";
+                color: Theme.secondary;
+                font-size: 11.5px;
+            }
+            if Setup.pictures-ready: Ready { text: "Picture search is ready"; }
+            Text {
+                text: "Downloads come from github.com and are checked against their SHA-256 before Juno uses them. They continue in the background, and from where they stopped if Juno closes.";
+                color: Theme.tertiary;
+                font-size: 11.5px;
+                wrap: word-wrap;
+            }
+        }
+
+        // ---------------------------------------------------- 3: shortcut
+        if Setup.step == 2: VerticalLayout {
+            spacing: 12px;
+            alignment: start;
+            Text {
+                text: "Press the shortcut in any app to open Juno, and again to hide it.";
+                color: Theme.secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 14px; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 10px;
+                for key in Setup.keys: Rectangle {
+                    width: max(56px, cap.preferred-width + 30px);
+                    height: 56px;
+                    border-radius: 12px;
+                    background: Setup.tried ? Theme.selection : Theme.body-light;
+                    border-width: 1px;
+                    border-color: Setup.tried ? Theme.accent : Theme.separator;
+                    drop-shadow-blur: 0;
+                    drop-shadow-offset-y: 3px;
+                    drop-shadow-color: Theme.edge;
+                    cap := Text {
+                        text: key;
+                        color: Theme.text;
+                        font-size: 17px;
+                        font-weight: 600;
+                    }
+                }
+            }
+            Text {
+                text: Setup.tried ? "That’s it" : "Try it now";
+                color: Setup.tried ? Theme.green : Theme.secondary;
+                font-size: 12.5px;
+                font-weight: Setup.tried ? 700 : 400;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 10px;
+                Text { text: "Change it:"; color: Theme.secondary; font-size: 12px; vertical-alignment: center; }
+                HotkeyBox { text: Prefs.hotkey; }
+            }
+            if Prefs.notice != "" && Prefs.notice-bad: Text {
+                text: Prefs.notice;
+                color: Theme.accent;
+                font-size: 11.5px;
+                horizontal-alignment: center;
+            }
+            Rectangle { height: 8px; }
+            Card {
+                SwitchRow {
+                    title: "Start Juno when I sign in";
+                    caption: "Juno waits near the clock, so the shortcut works right away";
+                    checked: Setup.start-login;
+                    toggled(on) => { Setup.set-start-login(on); }
+                }
+            }
+        }
+    }
+
+    // ---- the footer: Skip setup · dots · Back, the primary button
+    Rectangle {
+        x: 24px;
+        y: parent.height - 46px;
+        width: parent.width - 48px;
+        height: 40px;
+        LinkButton {
+            x: 0;
+            y: (parent.height - self.height) / 2;
+            text: "Skip setup";
+            color: Theme.secondary;
+            clicked => { Setup.skip(); }
+        }
+        HorizontalLayout {
+            x: (parent.width - self.width) / 2;
+            width: self.preferred-width;
+            spacing: 8px;
+            alignment: center;
+            for i in 3: Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: i == Setup.step ? 18px : 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                background: i == Setup.step ? Theme.accent : Theme.fill-strong;
+                animate width { duration: 180ms; }
+            }
+        }
+        HorizontalLayout {
+            x: parent.width - self.width;
+            width: self.preferred-width;
+            y: (parent.height - 30px) / 2;
+            height: 30px;
+            spacing: 8px;
+            if Setup.step > 0: PillButton { label: "Back"; clicked => { Setup.back(); } }
+            PillButton { label: Setup.primary; primary: true; clicked => { Setup.forward(); } }
+        }
+    }
+}

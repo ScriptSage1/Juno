@@ -16,6 +16,7 @@ slint = { version = "1.19", default-features = false, features = ["std", "compat
 global-hotkey = "0.11"
 tray-icon = "0.28"
 regex = "1"
+dunce = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]

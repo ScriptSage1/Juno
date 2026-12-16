@@ -74,8 +74,13 @@ thread_local! {
     static HOOKS: RefCell<Option<Hooks>> = const { RefCell::new(None) };
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     PAGE.with_borrow(|p| p.home.clone())
+}
+
+/// The tracked folders changed (setup): watch them again and index.
+pub fn folders_changed() {
+    HOOKS.with_borrow(|h| h.as_ref().map(|h| (h.folders_changed)()));
 }
 
 fn mb(bytes: u64) -> String {
@@ -466,6 +471,7 @@ fn change_hotkey(ui: &Panel, text: &str) {
         }
     }
     fill(ui);
+    crate::setup_ui::hotkey_changed(ui);
 }
 
 fn tracked(home: &Path) -> Vec<String> {

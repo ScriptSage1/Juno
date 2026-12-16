@@ -125,3 +125,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
+
+/// The usual folders that exist on this PC, as (name, path): Documents, Desktop, Downloads, Pictures and Videos where
+/// Windows keeps them (OneDrive may have moved them), never the user folder itself (suggested_folders in ui.py).
+pub fn suggested_folders() -> Vec<(&'static str, PathBuf)> {
+    let mut found = Vec::new();
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Pictures, FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+        };
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        for (name, id) in [
+            ("Downloads", FOLDERID_Downloads),
+            ("Pictures", FOLDERID_Pictures),
+            ("Documents", FOLDERID_Documents),
+            ("Desktop", FOLDERID_Desktop),
+            ("Videos", FOLDERID_Videos),
+        ] {
+            let path = unsafe {
+                match SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None) {
+                    Ok(text) => {
+                        let path = text.to_string().ok().map(PathBuf::from);
+                        CoTaskMemFree(Some(text.0 as *const _));
+                        path
+                    }
+                    Err(_) => None,
+                }
+            };
+            if let Some(path) = path.filter(|p| p.is_dir() && Some(p) != home.as_ref()) {
+                found.push((name, dunce::canonicalize(&path).unwrap_or(path)));
+            }
+        }
+    }
+    found
+}

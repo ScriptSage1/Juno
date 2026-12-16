@@ -155,6 +155,11 @@ fn stat_of(meta: &std::fs::Metadata) -> Stat {
     Stat { mtime_ns: mtime.as_nanos() as i64, size: meta.len() as i64, file_time: mtime.as_secs_f64().max(created) }
 }
 
+/// How many files Juno would look at in ``root`` (setup's counts: the index's own walk, nothing is read).
+pub fn count_files(root: &Path) -> usize {
+    discover(root).len()
+}
+
 /// Every regular file under ``root`` Juno may read (discover in Python): links, junctions, hidden and system
 /// entries, dot-folders and credential-looking files are skipped, and nothing outside ``root`` is returned.
 fn discover(root: &Path) -> Vec<(String, Stat)> {
