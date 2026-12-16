@@ -175,7 +175,20 @@ Each milestone ends with a parity check against the Python app on the benchmark 
      and puts "Get Juno 0.2.0…" at the top of the tray menu: both open the release page. Juno never installs anything.
      Checked: three tests (version order, which release counts, once a day and once per version against a local
      server) and the app against a local server (JUNO_UPDATES_URL): GitHub asked once, Windows showed the notice.
-   - Still to do: first-run setup and Settings (with a "Check for updates" switch on General).
+   - Settings: done for five pages (`ui/settings.slint`, `settings_ui.rs`): General (theme, reduce motion, start at
+     sign-in, the shortcut, recorded by pressing it, check for updates, version), Folders (tracked folders: add with
+     Windows' folder chooser, remove; keep the index up to date; index on battery), Search (search by meaning with its
+     download, OCR, pictures, code), Ask Juno (answer model shown, answers beyond your files, chat history and its
+     folder) and Advanced (devices, search on the graphics card, keep models loaded, model files with download,
+     progress, cancel and remove, the video interval). It opens from the gear in the bar, Ctrl+, or the tray menu; Esc
+     goes back. Each change saves at once (save_changes). Takes effect at once: theme, shortcut, start at sign-in,
+     folders (the watcher and an indexing run), downloads; indexing reads settings at each run and meaning search at
+     each query (a search model downloaded while Juno runs is used from the next search). Devices and keep-loaded
+     count from the next start of Juno. A folder inside or around a tracked one is refused for now (Python moves the
+     files over: index.adopt, not ported). Checked: snapshots of every page in both themes, tests for the shortcut's
+     spelling, the steps, and tracking and untracking folders.
+   - Still to do: first-run setup; Settings' AI tools page, chat-model accounts and API keys; reduce motion is saved
+     but the Rust panel's animations do not follow it yet.
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 
 ## Building

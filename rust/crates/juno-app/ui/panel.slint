@@ -1,7 +1,9 @@
 // Juno's search panel: the quiet, opaque look of the Python app (juno/ui.py, juno/ui_kit.py), drawn by Slint.
 // Sizes follow ui.py: W, BAR, MAXH, M, R, FOOT = 780, 62, 600, 46, 26, 34.
 
-import { Palette } from "std-widgets.slint";
+import { Theme, PillButton } from "kit.slint";
+import { Prefs, SettingsView, ModelRow, FolderRow } from "settings.slint";
+export { Theme, Prefs, ModelRow, FolderRow }
 
 export struct Row {
     header: bool,
@@ -60,29 +62,6 @@ export struct ChatRow {
     current: bool,
 }
 
-export global Theme {
-    in-out property <string> choice: "system"; // settings.json 'theme': system | dark | light
-    out property <bool> dark: choice == "dark" || (choice != "light" && Palette.color-scheme != ColorScheme.light);
-    out property <color> body-light: dark ? #281c2f : #fff8f3;
-    out property <color> body: dark ? #221828 : #fcf5f0;
-    out property <color> body-dark: dark ? #1e1524 : #f5eee9;
-    out property <color> text: dark ? #ffffffeb : #000000de;
-    out property <color> secondary: dark ? #ebebf5d7 : #3c3c43d7;
-    out property <color> tertiary: dark ? #ebebf54d : #3c3c434d;
-    out property <color> separator: dark ? #ffffff1a : #00000018;
-    out property <color> hover: dark ? #ffffff10 : #0000000a;
-    out property <color> fill: dark ? #ffffff1a : #00000016;
-    out property <color> fill-strong: dark ? #ffffff30 : #0000002a;
-    out property <color> card: dark ? #ffffff0c : #00000008;
-    out property <color> accent: dark ? #ff7a59 : #c04026;
-    out property <color> accent-text: dark ? #2b1638 : #ffffff;
-    out property <color> selection: dark ? #ff7a5933 : #c0402621;
-    out property <color> rim: dark ? #ffffff40 : #ffffffc8;
-    out property <color> edge: dark ? #00000060 : #00000028;
-    out property <color> shadow: dark ? #00000078 : #00000046;
-    out property <color> green: dark ? #30d158 : #34c759;
-}
-
 component SearchGlyph inherits Path {
     // a magnifier: ring and handle, in a 24×24 box
     viewbox-width: 24;
@@ -119,6 +98,15 @@ component Badge inherits Rectangle {
         font-size: size * 0.26;
         font-weight: 800;
     }
+}
+
+component Gear inherits Path {
+    // Settings: a cog, in a 24×24 box
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: "M12 8.5 a3.5 3.5 0 1 0 0.01 0 Z M19.4 15 a1.65 1.65 0 0 0 .33 1.82 l.06 .06 a2 2 0 1 1 -2.83 2.83 l-.06 -.06 a1.65 1.65 0 0 0 -1.82 -.33 a1.65 1.65 0 0 0 -1 1.51 V21 a2 2 0 1 1 -4 0 v-.09 A1.65 1.65 0 0 0 9 19.4 a1.65 1.65 0 0 0 -1.82 .33 l-.06 .06 a2 2 0 1 1 -2.83 -2.83 l.06 -.06 A1.65 1.65 0 0 0 4.68 15 a1.65 1.65 0 0 0 -1.51 -1 H3 a2 2 0 1 1 0 -4 h.09 A1.65 1.65 0 0 0 4.6 9 a1.65 1.65 0 0 0 -.33 -1.82 l-.06 -.06 a2 2 0 1 1 2.83 -2.83 l.06 .06 A1.65 1.65 0 0 0 9 4.68 a1.65 1.65 0 0 0 1 -1.51 V3 a2 2 0 1 1 4 0 v.09 a1.65 1.65 0 0 0 1 1.51 a1.65 1.65 0 0 0 1.82 -.33 l.06 -.06 a2 2 0 1 1 2.83 2.83 l-.06 .06 A1.65 1.65 0 0 0 19.4 9 a1.65 1.65 0 0 0 1.51 1 H21 a2 2 0 1 1 0 4 h-.09 a1.65 1.65 0 0 0 -1.51 1 Z";
+    fill: transparent;
+    stroke-width: 1.7px;
 }
 
 component Sparkle inherits Path {
@@ -303,26 +291,6 @@ component ResultRow inherits Rectangle {
     }
 }
 
-component PillButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> primary;
-    callback clicked();
-    height: 30px;
-    width: label-text.preferred-width + 30px;
-    border-radius: 8px;
-    background: primary ? (touch.pressed ? Theme.accent.darker(0.15) : Theme.accent)
-                        : (touch.pressed ? Theme.fill-strong : touch.has-hover ? Theme.fill-strong : Theme.fill);
-    label-text := Text {
-        text: label;
-        color: primary ? Theme.accent-text : Theme.text;
-        font-size: 13px;
-        font-weight: primary ? 700 : 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    touch := TouchArea { clicked => { root.clicked(); } }
-}
-
 export component Panel inherits Window {
     // the panel's size inside the window (the rest is the margin its shadow falls in)
     out property <length> panel-width: 780px;
@@ -343,6 +311,10 @@ export component Panel inherits Window {
     in property <string> message;         // an empty state's title ("No results for “…”"); empty: the list shows
     in property <string> message-action;  // its button ("Show 3 weaker matches"); empty: none
     in-out property <string> query <=> input.text;
+
+    // ---- Settings (settings.slint): the bar reads "Settings" and the panel shows its pages
+    in property <bool> in-settings;
+    callback toggle-settings();
 
     // ---- Ask Juno
     in property <bool> asking;            // the panel is in Ask mode (Tab switches)
@@ -426,21 +398,49 @@ export component Panel inherits Window {
             width: 20px;
             height: 20px;
             stroke: Theme.secondary;
-            visible: !asking;
+            visible: !asking && !in-settings;
         }
         Sparkle {
             x: 24px;
             y: (bar-height - self.height) / 2;
             width: 20px;
             height: 20px;
-            visible: asking;
+            visible: asking && !in-settings;
+        }
+        Gear {
+            x: 24px;
+            y: (bar-height - self.height) / 2;
+            width: 20px;
+            height: 20px;
+            stroke: Theme.secondary;
+            visible: in-settings;
+        }
+        Rectangle {
+            // Settings, at the right of the bar
+            x: parent.width - self.width - 16px;
+            y: (bar-height - self.height) / 2;
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            background: in-settings ? Theme.fill : gear-touch.has-hover ? Theme.hover : transparent;
+            Gear {
+                width: 18px;
+                height: 18px;
+                stroke: in-settings ? Theme.text : Theme.secondary;
+            }
+            gear-touch := TouchArea { clicked => { root.toggle-settings(); } }
         }
         keys := FocusScope {
             x: 58px;
             y: 0;
-            width: parent.width - 58px - 24px;
+            width: parent.width - 58px - 64px;
             height: bar-height;
             capture-key-pressed(event) => {
+                if event.modifiers.control && event.text == "," { root.toggle-settings(); return accept; }
+                if in-settings {
+                    if event.text == Key.Escape { root.escape(); return accept; }
+                    return reject;
+                }
                 if event.text == Key.Tab || event.text == Key.Backtab { root.switch-mode(); return accept; }
                 if asking {
                     if event.text == Key.Return { root.submit(input.text); return accept; }
@@ -471,12 +471,13 @@ export component Panel inherits Window {
                 selection-background-color: Theme.selection;
                 selection-foreground-color: Theme.text;
                 single-line: true;
+                read-only: in-settings;
                 edited => { root.edited(self.text); }
             }
             Text {
                 x: 0;
                 y: input.y;
-                text: asking ? "Ask anything about your files" : "Search your files";
+                text: in-settings ? "Settings" : asking ? "Ask anything about your files" : "Search your files";
                 font-family: "Segoe UI Variable Display";
                 font-size: 22.5px;
                 color: Theme.tertiary;
@@ -497,7 +498,7 @@ export component Panel inherits Window {
         body := Rectangle {
             y: bar-height + 1px;
             height: full-height - bar-height - 1px - 34px;
-            visible: panel-height > bar-height + 4px;
+            visible: panel-height > bar-height + 4px && !in-settings;
 
             list := Flickable {
                 x: 8px;
@@ -619,7 +620,7 @@ export component Panel inherits Window {
         ask := Rectangle {
             y: bar-height + 1px;
             height: full-height - bar-height - 1px - 34px;
-            visible: asking && panel-height > bar-height + 4px;
+            visible: asking && !in-settings && panel-height > bar-height + 4px;
             HorizontalLayout {
                 // the chat's bar: history, title, new chat
                 y: 8px;
@@ -749,6 +750,13 @@ export component Panel inherits Window {
             }
         }
 
+        // ---- Settings
+        if in-settings: SettingsView {
+            y: bar-height + 1px;
+            width: parent.width;
+            height: full-height - bar-height - 1px - 34px;
+        }
+
         // ---- the footer
         footer := Rectangle {
             y: full-height - 34px;
@@ -761,12 +769,12 @@ export component Panel inherits Window {
                 height: 6px;
                 border-radius: 3px;
                 background: asking && !ask-ready ? Theme.tertiary : Theme.green;
-                visible: (asking ? ask-status : status) != "";
+                visible: !in-settings && (asking ? ask-status : status) != "";
             }
             Text {
                 x: 34px;
                 y: (parent.height - self.height) / 2;
-                text: asking ? ask-status : status;
+                text: in-settings ? "" : asking ? ask-status : status;
                 color: Theme.secondary;
                 font-size: 11.5px;
             }

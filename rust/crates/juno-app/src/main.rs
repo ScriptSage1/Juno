@@ -16,7 +16,9 @@
 slint::include_modules!();
 
 mod ask;
+mod dialogs;
 mod indexing;
+mod settings_ui;
 mod updates;
 
 use std::cell::{Cell, RefCell};
@@ -159,12 +161,38 @@ fn worker(settings: Settings, jobs: mpsc::Receiver<Job>, meaning: Option<mpsc::S
 }
 
 /// Asks the search server for each query's vector (only the newest of those waiting) and hands it to the worker.
-/// Starts or finds the server first, so the first search after launch rarely waits for it.
-fn meaning_thread(embedder: Embedder, queries: mpsc::Receiver<(u64, String)>, worker: mpsc::Sender<Job>) {
-    let _ = embedder.runtime.wake();
+/// Starts or finds the server first, so the first search after launch rarely waits for it. Settings are read at each
+/// query: search by meaning turned off answers at once without a vector, and a search model downloaded while Juno
+/// runs is used from the next search (missing, it is looked for again at most every few seconds).
+fn meaning_thread(home: PathBuf, runtime: std::sync::Arc<Runtime>, queries: mpsc::Receiver<(u64, String)>, worker: mpsc::Sender<Job>) {
+    let make = |settings: &Settings| Embedder::from_settings(settings, runtime.clone()).filter(|e| e.available().is_none());
+    let mut embedder = make(&Settings::load(&home));
+    if let Some(embedder) = &embedder {
+        let _ = embedder.runtime.wake();
+    }
+    let mut looked = Instant::now();
     while let Ok(first) = queries.recv() {
         let (generation, query) = queries.try_iter().last().unwrap_or(first);
-        let vector = embedder.embed_query(&query).map(|v| v.into_iter().map(|x| x as f32).collect());
+        let settings = Settings::load(&home);
+        let vector = if !settings.embed_enabled {
+            embedder = None;
+            Err("search by meaning is off".to_string())
+        } else {
+            if embedder.is_none() && looked.elapsed() >= Duration::from_secs(5) {
+                looked = Instant::now();
+                embedder = make(&settings);
+            }
+            match &embedder {
+                Some(e) => {
+                    let found = e.embed_query(&query).map(|v| v.into_iter().map(|x| x as f32).collect());
+                    if found.is_err() && e.available().is_some() {
+                        embedder = None; // its model or engine went away
+                    }
+                    found
+                }
+                None => Err("the search model is not on this PC".to_string()),
+            }
+        };
         if worker.send(Job::Meaning(generation, query, vector)).is_err() {
             break;
         }
@@ -452,6 +480,14 @@ fn hint(key: &str, symbol: bool, label: &str) -> Hint {
     Hint { key: key.into(), symbol, label: label.into() }
 }
 
+fn mode_hints(asking: bool) -> Vec<Hint> {
+    if asking {
+        vec![hint("↵", true, "Ask"), hint("⇥", true, "Search"), hint("Ctrl+N", false, "New chat"), hint("Ctrl+,", false, "Settings"), hint("Esc", false, "Close")]
+    } else {
+        vec![hint("↵", true, "Open"), hint("⇥", true, "Ask Juno"), hint("Ctrl+,", false, "Settings"), hint("Esc", false, "Close")]
+    }
+}
+
 /// Search ⇄ Ask Juno. Each mode keeps what was typed in the bar.
 fn switch_mode(ui: &Panel, asking: bool) {
     if ui.get_asking() == asking {
@@ -461,12 +497,7 @@ fn switch_mode(ui: &Panel, asking: bool) {
     let restore = ask::ASK.with_borrow_mut(|a| a.as_mut().map(|a| std::mem::replace(&mut a.other_text, typed))).unwrap_or_default();
     ui.set_asking(asking);
     ui.set_query(restore.clone().into());
-    let hints = if asking {
-        vec![hint("↵", true, "Ask"), hint("⇥", true, "Search"), hint("Ctrl+N", false, "New chat"), hint("Esc", false, "Close")]
-    } else {
-        vec![hint("↵", true, "Open"), hint("⇥", true, "Ask Juno"), hint("Esc", false, "Close")]
-    };
-    ui.set_hints(ModelRc::new(VecModel::from(hints)));
+    ui.set_hints(ModelRc::new(VecModel::from(mode_hints(asking))));
     if asking {
         expand(ui, true);
     } else {
@@ -650,11 +681,17 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
         ("light", "3_words", "invoice total due"),
         ("light", "4_none", "bankers algorithm"),
     ];
+    const PAGES: [&str; 5] = ["7_settings_general", "8_settings_folders", "9_settings_search", "10_settings_ask", "11_settings_advanced"];
     let steps: Vec<(&str, &str, &str)> =
         steps.into_iter().flat_map(|step| match step.1 {
-            "4_none" => vec![step, (step.0, "5_ask", ""), (step.0, "6_answer", "")],
+            "4_none" => {
+                let mut more = vec![step, (step.0, "5_ask", ""), (step.0, "6_answer", "")];
+                more.extend(PAGES.iter().map(|page| (step.0, *page, "")));
+                more
+            }
             _ => vec![step],
         }).collect();
+    let steps_named: Vec<(String, String)> = steps.iter().map(|(t, n, _)| (t.to_string(), n.to_string())).collect();
     let at = Rc::new(Cell::new(0usize));
     let timer = Rc::new(Timer::default());
     let weak = ui.as_weak();
@@ -662,6 +699,12 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
     let prepare = move |ui: &Panel, step: usize| {
         let (theme, name, query) = steps[step];
         ui.global::<Theme>().set_choice(theme.into());
+        if let Some(page) = PAGES.iter().position(|p| *p == name) {
+            show_settings(ui, true);
+            ui.global::<Prefs>().set_page(page as i32);
+            return;
+        }
+        show_settings(ui, false);
         switch_mode(ui, name.contains("ask") || name.contains("answer"));
         // JUNO_SNAPSHOT_ASK (development): a real answer from the chat model in dark, the saved chat reopened in light
         let live = std::env::var("JUNO_SNAPSHOT_ASK").ok().filter(|q| !q.is_empty());
@@ -677,8 +720,6 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
             edited(ui, query);
         }
     };
-    let steps_named: Vec<(String, String)> =
-        ["dark", "light"].iter().flat_map(|t| ["1_empty", "2_results", "3_words", "4_none", "5_ask", "6_answer"].map(|n| (t.to_string(), n.to_string()))).collect();
     prepare(ui, 0);
     timer.start(TimerMode::Repeated, Duration::from_millis(600), move || {
         let _ = &keep;
@@ -706,6 +747,62 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
         prepare(&ui, step + 1);
     });
     std::mem::forget(timer);
+}
+
+/// Settings opens (true) or closes; closing goes back to search with what was typed before.
+fn show_settings(ui: &Panel, open: bool) {
+    if ui.get_in_settings() == open {
+        return;
+    }
+    if open {
+        STATE.with_borrow_mut(|s| s.query = ui.get_query().to_string());
+        ui.set_query("".into());
+        ui.set_in_settings(true);
+        settings_ui::shown(ui, true);
+        expand(ui, true);
+        ui.set_hints(ModelRc::new(VecModel::from(vec![hint("Esc", false, "Back")])));
+    } else {
+        ui.set_in_settings(false);
+        settings_ui::shown(ui, false);
+        let asking = ui.get_asking();
+        ui.set_hints(ModelRc::new(VecModel::from(mode_hints(asking))));
+        let typed = STATE.with_borrow(|s| s.query.clone());
+        ui.set_query(typed.clone().into());
+        if !asking {
+            edited(ui, &typed);
+            if typed.trim().is_empty() {
+                expand(ui, false);
+            }
+        }
+    }
+    ui.invoke_focus_search();
+}
+
+/// The footer's file count again (after a download or an indexing run).
+fn refresh_status(_ui: &Panel) {
+    send(Job::Refresh);
+}
+
+thread_local! {
+    /// The shortcut's manager and the combination registered with it.
+    static HOTKEYS: RefCell<(Option<global_hotkey::GlobalHotKeyManager>, Option<global_hotkey::hotkey::HotKey>)> = const { RefCell::new((None, None)) };
+}
+
+/// Registers ``text`` ('Ctrl+Alt+L') as the shortcut in place of the current one, which stays when this fails.
+fn set_hotkey(text: &str) -> Result<(), String> {
+    let key: global_hotkey::hotkey::HotKey = hotkey_spelling(text).parse().map_err(|_| format!("{text} can’t be a shortcut"))?;
+    HOTKEYS.with_borrow_mut(|(manager, current)| {
+        let Some(manager) = manager else { return Err("Shortcuts are not available".to_string()) };
+        if *current == Some(key) {
+            return Ok(());
+        }
+        manager.register(key).map_err(|_| format!("{text} is in use by another app"))?;
+        if let Some(old) = current.take() {
+            let _ = manager.unregister(old);
+        }
+        *current = Some(key);
+        Ok(())
+    })
 }
 
 thread_local! {
@@ -753,12 +850,14 @@ fn main() {
 
     let (jobs, inbox) = mpsc::channel();
     STATE.with_borrow_mut(|s| s.jobs = Some(jobs.clone()));
-    // Meaning search, unless it is off, its engine or model is missing, or this is a snapshot or a measurement.
+    // Meaning search (meaning_thread: off, or without its engine or model, queries get no vector), except in a
+    // snapshot or a measurement.
     let runtime = Runtime::new(&settings);
-    let embedder = Embedder::from_settings(&settings, runtime.clone()).filter(|e| e.available().is_none());
-    let meaning = embedder.filter(|_| snapshot.is_none() && measure.is_none()).map(|embedder| {
+    settings_ui::prepare(&home, runtime.clone());
+    let meaning = (snapshot.is_none() && measure.is_none()).then(|| {
         let (queries, waiting) = mpsc::channel();
-        std::thread::Builder::new().name("meaning".into()).spawn(move || meaning_thread(embedder, waiting, jobs)).expect("meaning thread");
+        let (home, runtime) = (home.clone(), runtime.clone());
+        std::thread::Builder::new().name("meaning".into()).spawn(move || meaning_thread(home, runtime, waiting, jobs)).expect("meaning thread");
         queries
     });
     {
@@ -875,7 +974,19 @@ fn main() {
         let weak = ui.as_weak();
         move || {
             if let Some(ui) = weak.upgrade() {
-                hide_panel(&ui);
+                if ui.get_in_settings() {
+                    show_settings(&ui, false); // Esc: back
+                } else {
+                    hide_panel(&ui);
+                }
+            }
+        }
+    });
+    ui.on_toggle_settings({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                show_settings(&ui, !ui.get_in_settings());
             }
         }
     });
@@ -963,11 +1074,9 @@ fn main() {
     }
 
     // The shortcut. If another app holds it (the Python Juno, while both are installed), the tray icon still works.
-    let hotkeys = global_hotkey::GlobalHotKeyManager::new().ok();
-    if let (Some(manager), Ok(key)) = (&hotkeys, hotkey_spelling(&settings.hotkey).parse::<global_hotkey::hotkey::HotKey>()) {
-        if manager.register(key).is_err() {
-            eprintln!("{} is in use by another app", settings.hotkey);
-        }
+    HOTKEYS.with_borrow_mut(|h| h.0 = global_hotkey::GlobalHotKeyManager::new().ok());
+    if let Err(problem) = set_hotkey(&settings.hotkey) {
+        eprintln!("{problem}");
     }
     global_hotkey::GlobalHotKeyEvent::set_event_handler(Some({
         let weak = ui.as_weak();
@@ -980,9 +1089,10 @@ fn main() {
 
     let menu = tray_icon::menu::Menu::new();
     let open_item = tray_icon::menu::MenuItem::new("Open Juno", true, None);
+    let settings_item = tray_icon::menu::MenuItem::new("Settings", true, None);
     let quit_item = tray_icon::menu::MenuItem::new("Quit Juno", true, None);
-    let _ = menu.append_items(&[&open_item, &quit_item]);
-    let (open_id, quit_id) = (open_item.id().clone(), quit_item.id().clone());
+    let _ = menu.append_items(&[&open_item, &settings_item, &quit_item]);
+    let (open_id, settings_id, quit_id) = (open_item.id().clone(), settings_item.id().clone(), quit_item.id().clone());
     let mut tray = tray_icon::TrayIconBuilder::new().with_tooltip("Juno").with_menu(Box::new(menu.clone()));
     if let Some(icon) = tray_icon_image() {
         tray = tray.with_icon(icon);
@@ -1031,6 +1141,11 @@ fn main() {
                 });
             } else if event.id == tray_icon::menu::MenuId::new(GET_UPDATE) {
                 updates::open_page();
+            } else if event.id == settings_id {
+                let _ = weak.upgrade_in_event_loop(|ui| {
+                    show_panel(&ui);
+                    show_settings(&ui, true);
+                });
             } else if event.id == open_id {
                 let _ = weak.upgrade_in_event_loop(|ui| show_panel(&ui));
             }
@@ -1059,15 +1174,49 @@ fn main() {
             });
         })
     });
-    let mut watcher = None;
-    if settings.auto_index && !settings.tracked_folders.is_empty() {
-        let runs = indexing.clone();
-        let mut folders = juno_core::watcher::FolderWatcher::new(juno_core::watcher::DEBOUNCE, &[settings.home.clone()], move || runs.start());
-        for problem in folders.set_roots(&settings.tracked_folders) {
-            eprintln!("{problem}");
+    // The folder watcher: while auto_index is on, over the tracked folders (again whenever Settings changes them).
+    let watcher: Rc<RefCell<Option<juno_core::watcher::FolderWatcher>>> = Rc::default();
+    let watch = {
+        let (watcher, indexing, home) = (watcher.clone(), indexing.clone(), home.clone());
+        move || {
+            let settings = Settings::load(&home);
+            let mut held = watcher.borrow_mut();
+            if !settings.auto_index || settings.tracked_folders.is_empty() {
+                *held = None;
+                return;
+            }
+            let folders = held.get_or_insert_with(|| {
+                let runs = indexing.clone();
+                juno_core::watcher::FolderWatcher::new(juno_core::watcher::DEBOUNCE, &[settings.home.clone()], move || runs.start())
+            });
+            for problem in folders.set_roots(&settings.tracked_folders) {
+                eprintln!("{problem}");
+            }
         }
-        watcher = Some(folders);
-    }
+    };
+    watch();
+    settings_ui::install(&ui, settings_ui::Hooks {
+        set_hotkey: Box::new(set_hotkey),
+        folders_changed: Box::new({
+            let indexing = indexing.clone();
+            move || {
+                watch();
+                indexing.start();
+            }
+        }),
+        models_changed: Box::new({
+            let indexing = indexing.clone();
+            move || indexing.start()
+        }),
+        run_setup: Box::new({
+            let weak = ui.as_weak();
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.global::<Prefs>().set_notice("First-run setup is not in the Rust app yet".into());
+                }
+            }
+        }),
+    });
     let catch_up = Timer::default();
     catch_up.start(TimerMode::SingleShot, if at_sign_in { juno_core::startup::TASK_DELAY } else { Duration::from_millis(700) }, {
         let runs = indexing.clone();
@@ -1083,6 +1232,6 @@ fn main() {
     }
     slint::run_event_loop_until_quit().expect("event loop");
     indexing.stop();
-    drop(watcher);
+    watcher.borrow_mut().take();
         runtime.stop_all(); // the servers this process started
 }

@@ -22,7 +22,8 @@ const BATTERY_RETRY: Duration = Duration::from_secs(60);
 pub type Report = Box<dyn Fn(Option<String>) + Send + Sync>;
 
 pub struct Indexing {
-    settings: Settings,
+    /// the data folder: settings are read again at each run (Settings can change them while Juno runs)
+    home: std::path::PathBuf,
     runtime: Arc<Runtime>,
     busy: AtomicBool,
     pending: AtomicBool,
@@ -48,7 +49,7 @@ fn phase_label(phase: &str) -> &str {
 impl Indexing {
     pub fn new(settings: Settings, runtime: Arc<Runtime>, report: Report) -> Arc<Indexing> {
         Arc::new(Indexing {
-            settings,
+            home: settings.home.clone(),
             runtime,
             busy: AtomicBool::new(false),
             pending: AtomicBool::new(false),
@@ -60,7 +61,9 @@ impl Indexing {
 
     /// Starts an automatic run, or asks for one right after the current run.
     pub fn start(self: &Arc<Self>) {
-        if self.settings.tracked_folders.is_empty() || self.cancel.load(Ordering::Relaxed) {
+        // with no folder left, a run still empties the index of the last one removed
+        let settings = Settings::load(&self.home);
+        if (settings.tracked_folders.is_empty() && !settings.db_path().exists()) || self.cancel.load(Ordering::Relaxed) {
             return;
         }
         if self.busy.swap(true, Ordering::SeqCst) {
@@ -87,11 +90,12 @@ impl Indexing {
 
     fn run(self: &Arc<Self>) {
         // without the engine or the search model, keyword search still works; meaning catches up on a later run
-        let embedder = Embedder::from_settings(&self.settings, self.runtime.clone()).filter(|e| e.available().is_none());
+        let settings = Settings::load(&self.home);
+        let embedder = Embedder::from_settings(&settings, self.runtime.clone()).filter(|e| e.available().is_none());
         let mut shown = Instant::now() - Duration::from_secs(1);
         (self.report)(Some(phase_label("scanning").to_string() + "…"));
         let result = juno_core::update_with(
-            &self.settings,
+            &settings,
             embedder.as_ref(),
             &self.cancel,
             &mut |p| {
@@ -132,7 +136,7 @@ impl Indexing {
     }
 
     fn log(&self, line: &str) {
-        let folder = self.settings.home.join("logs");
+        let folder = self.home.join("logs");
         let _ = std::fs::create_dir_all(&folder);
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("juno-app.log")) {
             let _ = writeln!(file, "{} {line}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
