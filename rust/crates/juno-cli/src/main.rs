@@ -7,6 +7,7 @@
 //!   juno-rs startup [status|enable|disable|refresh] [--folder DIR]                    start Juno at sign-in
 //!   juno-rs shortcut read PATH                                                        what a .lnk starts, as JSON
 //!   juno-rs models [download|remove KEY]                                   model files and the engine (engine, embed-text, …)
+//!   juno-rs settings [set KEY=JSON...]                                    the stored settings; set saves as Python does
 //!   juno-rs ocr FILE... [--threads N] [--interval S]                      text OCR reads, one JSON line per file
 //!   juno-rs bench QUERIES.txt [--repeat N] [--hybrid] [--home DIR]                        search time per query
 //!   juno-rs --mcp [--home DIR]                                                         the MCP server on stdin/stdout
@@ -154,6 +155,19 @@ fn run() -> Result<(), String> {
             };
             let seconds = started.elapsed().as_secs_f64();
             println!("{}", serde_json::json!({"files": files, "removed": removed, "embedded": embedded, "seconds": seconds}));
+            Ok(())
+        }
+        "settings" => {
+            if args.first().map(String::as_str) == Some("set") {
+                let mut changes = serde_json::Map::new();
+                for pair in &args[1..] {
+                    let (key, value) = pair.split_once('=').ok_or("usage: juno-rs settings set KEY=JSON...")?;
+                    let value: serde_json::Value = serde_json::from_str(value).map_err(|e| format!("{key}: {e}"))?;
+                    changes.insert(key.to_string(), value);
+                }
+                juno_core::settings::save_changes(&settings.home, &changes).map_err(|e| e.to_string())?;
+            }
+            println!("{}", serde_json::Value::Object(juno_core::settings::stored(&settings.home)));
             Ok(())
         }
         "models" => {

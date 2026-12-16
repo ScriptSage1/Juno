@@ -163,6 +163,10 @@ Each milestone ends with a parity check against the Python app on the benchmark 
      Checked: juno-core's tests port tests/test_downloads.py (a local server with fake files: resume after cancel, a
      server without Range, checksum mismatch, the next address, HTTP 404, unsafe zip paths, the pinned build), and
      `rust/parity/models_parity.py` compares state and first-run needs with Python's in 8 data-folder states: identical.
+   - Saving settings: done. `juno-core::settings::save_changes` writes settings.json as Python's `Settings.save`
+     does (the two apps share it): config.DEFAULTS' keys only, in their order, old keys migrated, json.dumps(indent=2)
+     with non-ASCII escaped and Windows line endings, through settings.tmp. `juno-rs settings [set KEY=JSON...]`.
+     Parity: `rust/parity/settings_parity.py`, 15 cases (three starting files × five sets of changes): byte for byte.
    - Still to do: first-run setup, Settings, and a notice when a newer Juno is released (new; the Python app has none).
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 

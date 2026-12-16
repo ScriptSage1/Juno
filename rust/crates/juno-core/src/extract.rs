@@ -787,6 +787,44 @@ fn write_json(value: &Value, out: &mut String) {
     }
 }
 
+/// json.dumps(value, indent=2) as Python writes it (settings.json): one item per line, non-ASCII escaped.
+pub fn python_json_pretty(value: &Value) -> String {
+    let mut out = String::new();
+    write_pretty(value, 0, &mut out);
+    out
+}
+
+fn write_pretty(value: &Value, depth: usize, out: &mut String) {
+    let pad = |depth: usize| "  ".repeat(depth);
+    match value {
+        Value::Array(items) if !items.is_empty() => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                out.push_str(if i > 0 { ",\n" } else { "\n" });
+                out.push_str(&pad(depth + 1));
+                write_pretty(item, depth + 1, out);
+            }
+            out.push('\n');
+            out.push_str(&pad(depth));
+            out.push(']');
+        }
+        Value::Object(map) if !map.is_empty() => {
+            out.push('{');
+            for (i, (key, item)) in map.iter().enumerate() {
+                out.push_str(if i > 0 { ",\n" } else { "\n" });
+                out.push_str(&pad(depth + 1));
+                write_json(&Value::String(key.clone()), out);
+                out.push_str(": ");
+                write_pretty(item, depth + 1, out);
+            }
+            out.push('\n');
+            out.push_str(&pad(depth));
+            out.push('}');
+        }
+        other => write_json(other, out),
+    }
+}
+
 /// Python's repr of a float: '1.0', '0.1', '1765800000.25'.
 pub fn python_float(f: f64) -> String {
     let text = format!("{f}");

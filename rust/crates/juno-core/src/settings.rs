@@ -1,8 +1,10 @@
-//! The data folder and the parts of settings.json the core needs (see juno/config.py).
+//! The data folder and settings.json (see juno/config.py): ``Settings::load`` reads what the core needs, and
+//! ``save_changes`` writes the file as Python's Settings.save does (the two apps share it).
 
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 
 /// Juno's data folder: JUNO_HOME, else %LOCALAPPDATA%\Juno (Windows), ~/Library/Application Support/Juno (macOS).
 pub fn data_home() -> PathBuf {
@@ -157,4 +159,99 @@ impl Settings {
             .into_owned();
         PathBuf::from(expanded)
     }
+}
+
+/// config.DEFAULTS, in its order: the keys settings.json keeps, and what a missing key means.
+pub fn defaults() -> Map<String, Value> {
+    let hotkey = if cfg!(target_os = "macos") { "Alt+Space" } else { "Ctrl+Alt+L" };
+    let value = json!({
+        "tracked_folders": [],
+        "folder_since": {},
+        "setup_done": false,
+        "auto_index": true,
+        "provider": "local",
+        "model": "",
+        "compatible_base_url": "",
+        "cloud_ok": [],
+        "device": "auto",
+        "effort": "off",
+        "temperature": 0.2,
+        "top_k": 6,
+        "keep_alive_minutes": 5,
+        "answer_context": 10240,
+        "answer_beyond_files": false,
+        "rerank_enabled": false,
+        "rerank_model": "bge-reranker-v2-m3",
+        "contextual_chunks": false,
+        "save_chat_history": true,
+        "chats_folder": "",
+        "embed_enabled": true,
+        "embed_device": "auto",
+        "search_on_gpu": false,
+        "embed_batch": 16,
+        "model_download_asked": false,
+        "ocr_enabled": true,
+        "ocr_device": "auto",
+        "video_interval": 10,
+        "picture_search": true,
+        "code_search": true,
+        "index_threads": 0,
+        "index_on_battery": false,
+        "reduce_motion": false,
+        "theme": "system",
+        "hotkey": hotkey,
+        "sidebar_collapsed": false,
+        "start_with_windows_configured": false,
+    });
+    value.as_object().cloned().unwrap_or_default()
+}
+
+static SAVING: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+/// The stored settings as Python's Settings holds them after loading: the defaults, the file's known keys over them,
+/// and its old keys migrated (config.migrate).
+pub fn stored(home: &Path) -> Map<String, Value> {
+    let mut settings = defaults();
+    let loaded: Option<Map<String, Value>> = std::fs::read_to_string(home.join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
+        .and_then(|v| v.as_object().cloned());
+    if let Some(loaded) = loaded {
+        for (key, value) in &loaded {
+            if settings.contains_key(key) {
+                settings.insert(key.clone(), value.clone());
+            }
+        }
+        if !loaded.contains_key("answer_context") {
+            if let Some(n) = loaded.get("ollama_context").filter(|v| v.is_i64() || v.is_u64()) {
+                settings.insert("answer_context".into(), n.clone());
+            }
+        }
+        if loaded.get("provider").and_then(Value::as_str) == Some("ollama") {
+            settings.insert("provider".into(), json!("local"));
+            settings.insert("model".into(), json!(""));
+        }
+    }
+    settings
+}
+
+/// Applies ``changes`` to settings.json and saves it as Python does: only the keys of ``defaults()``, in their order,
+/// as json.dumps(indent=2), through a temporary file. Unknown keys in ``changes`` are dropped, as Python's save drops
+/// them.
+pub fn save_changes(home: &Path, changes: &Map<String, Value>) -> std::io::Result<()> {
+    let _held = SAVING.lock().unwrap();
+    let mut settings = stored(home);
+    for (key, value) in changes {
+        if settings.contains_key(key) {
+            settings.insert(key.clone(), value.clone());
+        }
+    }
+    std::fs::create_dir_all(home)?;
+    let path = home.join("settings.json");
+    let temp = home.join("settings.tmp");
+    let text = crate::extract::python_json_pretty(&Value::Object(settings));
+    // Python writes text files with the platform's line endings
+    let text = if cfg!(windows) { text.replace('\n', "\r\n") } else { text };
+    std::fs::write(&temp, text)?;
+    std::fs::rename(&temp, &path)
 }
