@@ -154,7 +154,16 @@ Each milestone ends with a parity check against the Python app on the benchmark 
      the other's index, a copied picture comes from the cache; vectors mean cosine 0.997, lowest 0.976 (a mostly
      white receipt). Not 1.0 because the JPEGs differ by about 0.1/255 per pixel (Pillow's libjpeg-turbo against
      the jpeg-encoder crate), and the model is that sensitive on some pictures.
-   - Still to do: model downloads, first-run setup, Settings.
+   - Model downloads (the core): done. `juno-core::models` is `juno/models.py`: the model files and the pinned
+     llama.cpp build, each file's state for Settings (Juno's own copy, the one that came with Juno, JUNO_MODELS_DIR,
+     Ollama's, or missing; unfinished downloads), what first-run setup offers, resumable downloads (HTTP Range into
+     `.part`, https only, checked by SHA-256, refused without room for the file plus 200 MB), removal of Juno's own
+     copy only (after stopping this process's servers that use it), and the engine zip unpacked to the server, its
+     libraries and licences (a path leaving the folder refuses the zip). `juno-rs models [download|remove KEY]`.
+     Checked: juno-core's tests port tests/test_downloads.py (a local server with fake files: resume after cancel, a
+     server without Range, checksum mismatch, the next address, HTTP 404, unsafe zip paths, the pinned build), and
+     `rust/parity/models_parity.py` compares state and first-run needs with Python's in 8 data-folder states: identical.
+   - Still to do: first-run setup, Settings, and a notice when a newer Juno is released (new; the Python app has none).
 7. **Switch over.** Full parity run, packaging (one exe + llama.cpp), the Python app retired.
 
 ## Building

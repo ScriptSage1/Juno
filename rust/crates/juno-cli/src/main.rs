@@ -6,6 +6,7 @@
 //!   juno-rs code-index FOLDER... [--keyword] [--home DIR]                             build code.sqlite (search_code)
 //!   juno-rs startup [status|enable|disable|refresh] [--folder DIR]                    start Juno at sign-in
 //!   juno-rs shortcut read PATH                                                        what a .lnk starts, as JSON
+//!   juno-rs models [download|remove KEY]                                   model files and the engine (engine, embed-text, …)
 //!   juno-rs ocr FILE... [--threads N] [--interval S]                      text OCR reads, one JSON line per file
 //!   juno-rs bench QUERIES.txt [--repeat N] [--hybrid] [--home DIR]                        search time per query
 //!   juno-rs --mcp [--home DIR]                                                         the MCP server on stdin/stdout
@@ -154,6 +155,38 @@ fn run() -> Result<(), String> {
             let seconds = started.elapsed().as_secs_f64();
             println!("{}", serde_json::json!({"files": files, "removed": removed, "embedded": embedded, "seconds": seconds}));
             Ok(())
+        }
+        "models" => {
+            // no action: every file's state and what first-run setup would offer, as JSON
+            let home = &settings.home;
+            match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                (None, _) => {
+                    let keys = [juno_core::models::ENGINE, "embed-text", "embed-pictures", "answer"];
+                    let states: Vec<_> = keys.iter().filter_map(|k| juno_core::models::state(home, k)).collect();
+                    println!("{}", serde_json::json!({"files": states, "first_run": juno_core::models::first_run_needs(home)}));
+                    Ok(())
+                }
+                (Some(action @ ("download" | "remove")), Some(key)) => {
+                    let cancel = std::sync::atomic::AtomicBool::new(false);
+                    let mut shown = 0u64;
+                    let mut progress = |done: u64, total: u64| {
+                        let step = (done * 20).checked_div(total).unwrap_or(0);
+                        if step > shown || done == total {
+                            shown = step;
+                            eprintln!("{} of {}", juno_core::models::mb(done), juno_core::models::mb(total));
+                        }
+                    };
+                    let result = match (action, key) {
+                        ("download", juno_core::models::ENGINE) => juno_core::models::download_engine(home, &mut progress, &cancel).map(|p| p.display().to_string()),
+                        ("download", key) => juno_core::models::download(home, key, &mut progress, &cancel).map(|p| p.display().to_string()),
+                        ("remove", juno_core::models::ENGINE) => juno_core::models::remove_engine(home, None).map(|r| r.to_string()),
+                        (_, key) => juno_core::models::remove(home, key, None).map(|r| r.to_string()),
+                    };
+                    println!("{}", result.map_err(|e| e.to_string())?);
+                    Ok(())
+                }
+                _ => Err("usage: juno-rs models [download|remove KEY]".into()),
+            }
         }
         "startup" => {
             // start at sign-in: status | enable | disable | refresh, in the Startup folder or --folder DIR

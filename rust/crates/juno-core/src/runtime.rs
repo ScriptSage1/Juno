@@ -47,36 +47,8 @@ const NEED_PICTURES_MIB: u64 = 1640; // the index server with the picture projec
 const GPU_CHECK_COSINE: f64 = 0.995;
 const APP_OVERHEAD_MIB: u64 = 350;
 
-/// The search model: EmbeddingGemma 2, text part (models.FILES['embed-text'] in Python).
-pub struct ModelFile {
-    pub folder: &'static str,
-    pub name: &'static str,
-    pub size: u64,
-    pub sha256: &'static str,
-}
+pub use crate::models::{ModelFile, ANSWER, EMBED_PICTURES, EMBED_TEXT};
 
-pub const EMBED_TEXT: ModelFile = ModelFile {
-    folder: "embeddinggemma-2",
-    name: "embeddinggemma-2-text-q8_0.gguf",
-    size: 303_957_280,
-    sha256: "111e84992a0406bacb70d11dddd8874001c783cc56b82c462ec82a2f5b8d08b1",
-};
-
-/// The search model's picture projector (models.FILES['embed-pictures']).
-pub const EMBED_PICTURES: ModelFile = ModelFile {
-    folder: "embeddinggemma-2",
-    name: "embeddinggemma-2-mmproj.gguf",
-    size: 980_895_232,
-    sha256: "74bf65c860d292a1eebafd7ca85b44532a2528f03017f9204fe1695916d2c66f",
-};
-
-/// The answer model on this PC (models.FILES['answer']).
-pub const ANSWER: ModelFile = ModelFile {
-    folder: "gemma3-4b",
-    name: "gemma3-4b-q4_k_m.gguf",
-    size: 2_499_012_288,
-    sha256: "f06e91e18fc74295d0c781bf91622508c75655e2c18ed869d52447ffe1e667e1",
-};
 const ANSWER_NEED_MIB: u64 = 3900; // gemma3:4b: at most 3.8 GB measured
 pub const ANSWER_CONTEXT: i64 = 10240;
 
@@ -129,7 +101,7 @@ pub(crate) fn hidden(command: &mut Command) -> &mut Command {
 // ------------------------------------------------------------- where things are
 
 /// The folder Juno runs from: the executable's (a build ships runtime\llama and models\ beside it).
-fn install_dir() -> PathBuf {
+pub(crate) fn install_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
 }
 
@@ -1112,6 +1084,16 @@ impl Runtime {
     /// Makes sure the search server runs and is awake (a tiny request ends its idle sleep).
     pub fn wake(&self) -> Result<(), ServerError> {
         self.call("search", "/v1/embeddings", &json!({"input": ["task: search result | query: warm up"]}), FIRST_TIMEOUT).map(|_| ())
+    }
+
+    /// Stops this process's server of ``role`` (another process's is left alone).
+    pub fn stop(&self, role: &str) {
+        let lock = self.role_lock(role);
+        let _held = lock.lock().unwrap();
+        self.linger.lock().unwrap().entry(role.into()).and_modify(|g| *g += 1); // cancels a pending linger
+        if let Some(client) = self.clients.lock().unwrap().remove(role) {
+            client.stop();
+        }
     }
 
     /// Stops this process's servers (another process's are left alone).

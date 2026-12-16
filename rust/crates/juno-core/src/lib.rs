@@ -17,6 +17,7 @@ pub mod runtime;
 pub mod location;
 pub mod mcp;
 pub mod media;
+pub mod models;
 pub mod ocr;
 pub mod settings;
 pub mod shortcut;
