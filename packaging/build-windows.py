@@ -25,6 +25,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 RELEASE = REPO / 'rust' / 'target' / 'release'
 LLAMA_BUILD = 'build 12318'
+# llama.cpp's part for running a model across several computers: Juno never uses it, and a scanner on VirusTotal flags it
+LEFT_OUT = ('ggml-rpc.dll',)
 OCR_MODELS = ('PP-OCRv6_det_small.onnx', 'PP-OCRv6_rec_small.onnx', 'ch_ppocr_mobile_v2.0_cls_mobile.onnx')
 
 
@@ -58,7 +60,7 @@ def main():
     (folder / 'ocr').mkdir()
     shutil.copy2(RELEASE / 'juno.exe', folder / 'Juno.exe')
     shutil.copy2(RELEASE / 'DirectML.dll', folder / 'DirectML.dll')
-    shutil.copytree(args.llama, folder / 'runtime' / 'llama')
+    shutil.copytree(args.llama, folder / 'runtime' / 'llama', ignore=shutil.ignore_patterns(*LEFT_OUT))
     for model in OCR_MODELS:
         shutil.copy2(args.ocr / model, folder / 'ocr' / model)
     shutil.copy2(REPO / 'packaging' / 'Uninstall-Juno.cmd', folder / 'Uninstall-Juno.cmd')

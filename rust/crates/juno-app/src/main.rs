@@ -68,6 +68,8 @@ struct State {
     presented: u64,
     open: bool,
     jobs: Option<mpsc::Sender<Job>>,
+    /// The data folder whose star.json decides on offer_star (none in snapshots and measurements).
+    star_home: Option<PathBuf>,
 }
 
 thread_local! {
@@ -438,6 +440,7 @@ fn show_excerpt(ui: &Panel, generation: u64, text: Result<Excerpt, String>) {
 }
 
 fn edited(ui: &Panel, text: &str) {
+    ui.set_star(false);
     if ui.get_asking() {
         return;
     }
@@ -495,6 +498,7 @@ fn switch_mode(ui: &Panel, asking: bool) {
     if ui.get_asking() == asking {
         return;
     }
+    ui.set_star(false);
     let typed = ui.get_query().to_string();
     let restore = ask::ASK.with_borrow_mut(|a| a.as_mut().map(|a| std::mem::replace(&mut a.other_text, typed))).unwrap_or_default();
     ui.set_asking(asking);
@@ -587,6 +591,31 @@ fn show_panel(ui: &Panel) {
     with_window(ui, |w| w.focus_window());
     ui.set_appear(true);
     ui.invoke_focus_search();
+    offer_star(ui);
+}
+
+/// The line that asks for a star, when it is due (juno-core::star): a moment after the panel opens, and only while
+/// nothing has been typed or opened since. It goes with the first key, a click, or the panel.
+fn offer_star(ui: &Panel) {
+    let Some(home) = STATE.with_borrow(|s| s.star_home.clone()) else { return };
+    if !juno_core::star::due(&home) {
+        return;
+    }
+    let (weak, before) = (ui.as_weak(), ui.get_query());
+    Timer::single_shot(Duration::from_millis(900), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let quiet = STATE.with_borrow(|s| s.open) && ui.get_query() == before && !ui.get_asking() && !ui.get_in_settings() && !ui.get_in_setup();
+        if quiet && !ui.get_star() && juno_core::star::due(&home) && juno_core::star::shown(&home) {
+            ui.set_star(true);
+        }
+    });
+}
+
+/// A file was opened from Juno (counted for offer_star).
+fn count_use() {
+    if let Some(home) = STATE.with_borrow(|s| s.star_home.clone()) {
+        juno_core::star::used(&home);
+    }
 }
 
 fn hide_panel(ui: &Panel) {
@@ -595,6 +624,7 @@ fn hide_panel(ui: &Panel) {
     }
     STATE.with_borrow_mut(|s| s.open = false);
     ui.set_appear(false);
+    ui.set_star(false);
     let weak = ui.as_weak();
     Timer::single_shot(Duration::from_millis(130), move || {
         if let Some(ui) = weak.upgrade() {
@@ -688,7 +718,7 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
     let steps: Vec<(&str, &str, &str)> =
         steps.into_iter().flat_map(|step| match step.1 {
             "4_none" => {
-                let mut more = vec![step, (step.0, "5_ask", ""), (step.0, "6_answer", "")];
+                let mut more = vec![step, (step.0, "17_star_results", "inv"), (step.0, "18_star", ""), (step.0, "5_ask", ""), (step.0, "6_answer", "")];
                 more.extend(PAGES.iter().map(|page| (step.0, *page, "")));
                 more.extend(SETUP_STEPS.iter().map(|page| (step.0, *page, "")));
                 more
@@ -731,6 +761,7 @@ fn snapshots(ui: &Panel, folder: PathBuf) {
         if !ui.get_asking() {
             ui.set_query(query.into());
             edited(ui, query);
+            ui.set_star(name.contains("star"));
         }
     };
     prepare(ui, 0);
@@ -768,6 +799,7 @@ fn show_settings(ui: &Panel, open: bool) {
         return;
     }
     if open {
+        ui.set_star(false);
         STATE.with_borrow_mut(|s| s.query = ui.get_query().to_string());
         ui.set_query("".into());
         ui.set_in_settings(true);
@@ -885,6 +917,9 @@ fn main() {
         std::thread::Builder::new().name("search".into()).spawn(move || worker(settings, inbox, meaning, weak)).expect("search thread");
     }
 
+    if snapshot.is_none() && measure.is_none() {
+        STATE.with_borrow_mut(|s| s.star_home = Some(home.clone()));
+    }
     ask::setup(&ui, &settings, runtime.clone());
     ui.on_switch_mode({
         let weak = ui.as_weak();
@@ -933,6 +968,19 @@ fn main() {
     ui.on_open_source(move |turn, source| {
         if let Some(path) = ask::source_path(turn, source) {
             open_file(&path);
+            count_use();
+        }
+    });
+    ui.on_star_clicked({
+        let (weak, home) = (ui.as_weak(), home.clone());
+        move |yes| {
+            let Some(ui) = weak.upgrade() else { return };
+            juno_core::star::done(&home);
+            ui.set_star(false);
+            if yes {
+                updates::open_url(juno_core::star::PAGE);
+            }
+            ui.invoke_focus_search();
         }
     });
     ui.on_edited({
@@ -967,6 +1015,7 @@ fn main() {
         move |item| {
             if let (Some(ui), Some(path)) = (weak.upgrade(), item_path(item)) {
                 open_file(&path);
+                count_use();
                 hide_panel(&ui);
             }
         }
@@ -976,6 +1025,7 @@ fn main() {
         move |item| {
             if let (Some(ui), Some(path)) = (weak.upgrade(), item_path(item)) {
                 reveal_file(&path);
+                count_use();
                 hide_panel(&ui);
             }
         }

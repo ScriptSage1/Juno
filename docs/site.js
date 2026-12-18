@@ -116,7 +116,26 @@
      files), so instead of /releases/latest this looks through recent releases for the newest Juno-*-win64.zip. */
   var REPO = 'ScriptSage1/Juno';
   var ASSET = /^Juno-(\d+(?:\.\d+)*)-win64\.zip$/;
+  /* Downloads: GitHub counts them for every file of a release (Windows and macOS, from here or from GitHub), so nothing
+     about visitors is collected. A file deleted from a release takes its count with it: add it to DELETED first.
+     Hidden until SHOW_DOWNLOADS is true; add ?downloads to the address to see it before that. */
+  var SHOW_DOWNLOADS = false;
+  var DELETED = 0;
+  var COUNTED = /^Juno-.*\.(zip|dmg)$/;
+  function countDownloads(releases) {
+    return releases.reduce(function (sum, r) {
+      return (r.assets || []).reduce(function (n, a) { return COUNTED.test(a.name) ? n + a.download_count : n; }, sum);
+    }, DELETED);
+  }
+  function applyDownloads(count) {
+    if (!(count > 0) || !(SHOW_DOWNLOADS || /[?&]downloads\b/.test(location.search))) return;
+    document.querySelectorAll('.js-downloads').forEach(function (p) {
+      p.textContent = count.toLocaleString('en') + (count === 1 ? ' download' : ' downloads') + ' so far';
+      p.hidden = false;
+    });
+  }
   function applyRelease(info) {
+    applyDownloads(info.downloads);
     document.querySelectorAll('.js-download').forEach(function (a) { a.href = info.url; });
     document.querySelectorAll('.js-release-page').forEach(function (a) { a.href = info.page; });
     var mb = Math.round(info.size / 1e6);
@@ -137,17 +156,18 @@
     return null;
   }
   try {
-    var cached = sessionStorage.getItem('juno-release');
+    var cached = sessionStorage.getItem('juno-release-2');
     if (cached) { applyRelease(JSON.parse(cached)); return; }
   } catch (e) {}
   if (!window.fetch) return;
-  fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=15', { headers: { Accept: 'application/vnd.github+json' } })
+  fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=100', { headers: { Accept: 'application/vnd.github+json' } })
     .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then(function (list) {
       var info = pick(list);
       if (!info) return;
+      info.downloads = countDownloads(list);
       applyRelease(info);
-      try { sessionStorage.setItem('juno-release', JSON.stringify(info)); } catch (e) {}
+      try { sessionStorage.setItem('juno-release-2', JSON.stringify(info)); } catch (e) {}
     })
     .catch(function () { /* keep the links written in the HTML */ });
 })();

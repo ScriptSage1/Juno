@@ -316,6 +316,9 @@ export component Panel inherits Window {
     // ---- Settings (settings.slint): the bar reads "Settings" and the panel shows its pages
     in property <bool> in-settings;
     callback toggle-settings();
+    // ---- the line under the panel that asks for a star (star.rs: seldom, and never again after a click)
+    in property <bool> star;
+    callback star-clicked(bool);          // true: the star, false: the ×
     // ---- the first-run setup (setup.slint): the bar shows the step's title
     in property <bool> in-setup;
     in property <string> setup-title;
@@ -358,6 +361,9 @@ export component Panel inherits Window {
     property <float> shown: appear ? 1 : 0;
     animate shown { duration: appear ? 170ms : 120ms; easing: ease-out; }
 
+    property <float> star-shown: star ? 1 : 0;
+    animate star-shown { duration: 320ms; easing: ease-out; }
+
     public function focus-search() {
         input.focus();
         input.select-all();
@@ -378,6 +384,79 @@ export component Panel inherits Window {
 
     public function scroll-thread-bottom() {
         thread.content-y = min(0px, thread.height - thread.content-height);
+    }
+
+    if star-shown > 0: Rectangle {
+        // in the empty margin under the panel: it covers nothing and leaves the keyboard alone
+        x: (parent.width - self.width) / 2;
+        y: margin + panel-height + 4px + star-shown * 3px;
+        width: star-row.preferred-width;
+        height: 32px;
+        opacity: star-shown * shown;
+        border-radius: 16px;
+        background: Theme.body;
+        border-width: 1px;
+        border-color: Theme.separator;
+        star-row := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 5px;
+            spacing: 8px;
+            Text {
+                text: "Finding Juno useful? A star helps others find it.";
+                color: Theme.secondary;
+                font-size: 12.5px;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: star-label.preferred-width + 37px;
+                    height: 23px;
+                    border-radius: 11.5px;
+                    background: star-touch.has-hover ? Theme.fill-strong : Theme.fill;
+                    animate background { duration: 120ms; }
+                    Path {
+                        x: 9px;
+                        y: 5px;
+                        width: 13px;
+                        height: 13px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M12 1.8 L15.1 8.4 L22.3 9.3 L17 14.3 L18.4 21.5 L12 18 L5.6 21.5 L7 14.3 L1.7 9.3 L8.9 8.4 Z";
+                        fill: Theme.accent;
+                    }
+                    star-label := Text {
+                        x: 27px;
+                        height: parent.height;
+                        text: "Star on GitHub";
+                        color: Theme.text;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    star-touch := TouchArea { mouse-cursor: pointer; clicked => { root.star-clicked(true); } }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 23px;
+                    height: 23px;
+                    border-radius: 11.5px;
+                    background: no-star-touch.has-hover ? Theme.hover : transparent;
+                    Path {
+                        width: 8px;
+                        height: 8px;
+                        viewbox-width: 12;
+                        viewbox-height: 12;
+                        commands: "M 1 1 L 11 11 M 11 1 L 1 11";
+                        stroke: Theme.secondary;
+                        stroke-width: 1.3px;
+                    }
+                    no-star-touch := TouchArea { clicked => { root.star-clicked(false); } }
+                }
+            }
+        }
     }
 
     panel := Rectangle {

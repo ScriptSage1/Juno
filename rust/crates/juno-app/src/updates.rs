@@ -19,15 +19,22 @@ pub fn page() -> Option<String> {
 }
 
 pub fn open_page() {
-    if let Some(url) = page().filter(|u| u.starts_with("https://")) {
+    if let Some(url) = page() {
+        open_url(&url);
+    }
+}
+
+/// Opens an https address in the default browser.
+pub fn open_url(url: &str) {
+    if url.starts_with("https://") {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             // rundll32 opens the address in the default browser without a console window
-            let _ = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).creation_flags(0x0800_0000).spawn();
+            let _ = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).creation_flags(0x0800_0000).spawn();
         }
         #[cfg(not(windows))]
-        let _ = std::process::Command::new("open").arg(&url).spawn();
+        let _ = std::process::Command::new("open").arg(url).spawn();
     }
 }
 

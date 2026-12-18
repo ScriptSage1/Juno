@@ -22,6 +22,7 @@ pub mod models;
 pub mod ocr;
 pub mod settings;
 pub mod shortcut;
+pub mod star;
 pub mod startup;
 pub mod text;
 pub mod updates;
