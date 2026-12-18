@@ -56,6 +56,16 @@
     var p = v.play();
     if (p && p.catch) p.catch(function () { setPaused(v, true); });
   }
+  // A browser moves on to the next <source> only when it cannot open the first. A clip that opens and then fails to
+  // decode (some graphics cards) stops there, so switch it to the MP4 here, once.
+  function useMp4(v) {
+    var mp4 = v.querySelector('source[type="video/mp4"]');
+    if (v.dataset.fallback || !mp4 || !mp4.src || v.currentSrc === mp4.src) return;
+    v.dataset.fallback = '1';
+    v.src = mp4.src;
+    v.load();
+    if (v.dataset.onscreen && !v.dataset.userPaused) play(v);
+  }
   function userToggle(v) {
     if (v.paused) { v.dataset.userPaused = ''; play(v); }
     else { v.dataset.userPaused = '1'; v.pause(); }
@@ -74,6 +84,7 @@
     v.addEventListener('click', function () { userToggle(v); });
     v.addEventListener('play', function () { setPaused(v, false); });
     v.addEventListener('pause', function () { setPaused(v, true); });
+    v.addEventListener('error', function () { useMp4(v); });
     if (reduceMotion) { v.dataset.userPaused = '1'; setPaused(v, true); }
   });
 
@@ -86,13 +97,14 @@
     var vis = new IntersectionObserver(function (entries) {
       entries.forEach(function (e) {
         var v = e.target;
+        v.dataset.onscreen = e.isIntersecting ? '1' : '';
         if (e.isIntersecting && !v.dataset.userPaused) play(v);
         else if (!e.isIntersecting && !v.paused) v.pause();
       });
     }, { threshold: 0.35 });
     videos.forEach(function (v) { preload.observe(v); vis.observe(v); });
   } else {
-    videos.forEach(function (v) { load(v); if (!reduceMotion) play(v); });
+    videos.forEach(function (v) { v.dataset.onscreen = '1'; load(v); if (!reduceMotion) play(v); });
   }
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) videos.forEach(function (v) { if (!v.paused) { v.dataset.wasPlaying = '1'; v.pause(); } });
