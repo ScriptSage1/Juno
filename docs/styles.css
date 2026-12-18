@@ -209,6 +209,8 @@ figcaption { color: var(--text-3); font-size: 13.5px; text-align: center; max-wi
 .warn-shots { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
 .warn-shots figure { margin: 0; }
 .warn-shots img { width: 100%; border-radius: 10px; }
+.warn-scan { display: block; margin-top: 14px; }
+.warn-scan img { display: block; width: 100%; height: auto; border-radius: 10px; }
 .warn-shots figcaption { margin-top: 8px; font-size: 14px; text-align: center; }
 
 /* Footer */

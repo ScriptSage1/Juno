@@ -130,6 +130,13 @@ Juno adds itself to the Start menu the first time it starts.
   <img src="docs/media/windows-warning-2.svg" width="400" alt="Illustration of the same message after More info, with Run anyway highlighted: click it next">
 </p>
 
+On 18 December 2026, VirusTotal ran the Juno 0.2.2 zip through 66 virus scanners, Microsoft's included. None flagged it:
+[full report](https://www.virustotal.com/gui/file/f1d56c698a4452db44c55d79bee53ba38f842d4ebd32d1cb62d5f7f483a0eb49).
+
+<p align="center">
+  <a href="https://www.virustotal.com/gui/file/f1d56c698a4452db44c55d79bee53ba38f842d4ebd32d1cb62d5f7f483a0eb49"><img src="docs/media/virustotal-0.2.2.png" width="640" alt="VirusTotal report for the Juno 0.2.2 zip: 0 of 66, no security vendors flagged this file as malicious"></a>
+</p>
+
 Download Juno only from [Releases](https://github.com/ScriptSage1/Juno/releases), and check the zip against the SHA-256
 in its release notes: `Get-FileHash .\Juno-<version>-win64.zip` in PowerShell. Leave your antivirus on: if it names a
 specific threat, don't run the file and [open an issue](https://github.com/ScriptSage1/Juno/issues). With Smart App
