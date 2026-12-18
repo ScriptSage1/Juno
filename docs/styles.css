@@ -198,6 +198,19 @@ figcaption { color: var(--text-3); font-size: 13.5px; text-align: center; max-wi
 .n { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font: 600 13.5px/1 var(--font);
   color: var(--on-accent); background: var(--accent); margin-top: 1px; }
 
+/* The Windows warning: why it shows, and what to click */
+.warn { margin: 22px 0 0; padding: 22px 22px 20px; border-radius: 18px; text-align: left; color: var(--text-2); font-size: 15px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+.warn h3 { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; font-size: 18px; color: var(--text); }
+.warn h3 svg { flex: none; width: 24px; height: 24px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.warn p { margin: 12px 0 0; }
+.warn b { color: var(--text); }
+.warn p:not(.fine) a, .steps a { color: var(--text); text-underline-offset: 3px; }
+.warn-shots { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
+.warn-shots figure { margin: 0; }
+.warn-shots img { width: 100%; border-radius: 10px; }
+.warn-shots figcaption { margin-top: 8px; font-size: 14px; text-align: center; }
+
 /* Footer */
 .footer { padding: 80px 16px 40px; }
 .footer-inner { max-width: 1080px; margin: 0 auto; padding-top: 28px; border-top: 1px solid var(--rim); display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; }
@@ -231,6 +244,8 @@ figcaption { color: var(--text-3); font-size: 13.5px; text-align: center; max-wi
   .bar-name { font-size: 13.5px; }
   .download { padding: 36px 20px 28px; }
   .steps li { padding: 14px; }
+  .warn { padding: 18px 16px; }
+  .warn-shots { grid-template-columns: 1fr; }
   .footer nav { margin-left: 0; }
 }
 

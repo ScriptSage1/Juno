@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 300" role="img" aria-label="The Windows warning, with More info highlighted">
+  <rect width="420" height="300" rx="10" fill="#1b5a9e"/>
+  <text x="26" y="48" font-family="Segoe UI, system-ui, sans-serif" font-size="23" fill="#fff">Windows protected your PC</text>
+  <path d="M385 20l12 12M397 20l-12 12" stroke="#fff" stroke-width="1.6"/>
+  <g font-family="Segoe UI, system-ui, sans-serif" font-size="14" fill="#fff">
+    <text x="26" y="84">Microsoft Defender SmartScreen prevented an</text>
+    <text x="26" y="104">unrecognized app from starting. Running this app</text>
+    <text x="26" y="124">might put your PC at risk.</text>
+    <text x="26" y="152" text-decoration="underline">More info</text>
+    <rect x="17" y="134" width="80" height="27" rx="8" fill="none" stroke="#ffb38a" stroke-width="3"/>
+    <path d="M150 147h-42m0 0 8-7m-8 7 8 7" fill="none" stroke="#ffb38a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="160" y="152" fill="#ffd9c4" font-weight="600">1. Click here first</text>
+    <rect x="286" y="250" width="108" height="32" fill="#fff" fill-opacity=".22"/>
+    <text x="340" y="271" text-anchor="middle">Don’t run</text>
+  </g>
+</svg>

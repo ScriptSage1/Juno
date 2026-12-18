@@ -61,6 +61,7 @@
         <a class="btn btn-glass btn-lg" href="#features">See it work</a>
       </div>
       <p class="fine js-download-meta">Juno 0.2.1 · 64-bit zip, about 94 MB · no install or admin rights</p>
+      <p class="fine"><a href="#windows-warning">Windows may show a warning the first time. Here’s why, and what to click.</a></p>
     </div>
 
     <figure class="hero-video rise rise-2">
@@ -183,9 +184,20 @@
 
       <ol class="steps">
         <li><span class="n">1</span><div><b>Unzip the whole folder</b> somewhere it can stay. Keep <code>Juno.exe</code> next to its <code>runtime</code> and <code>ocr</code> folders.</div></li>
-        <li><span class="n">2</span><div><b>Run <code>Juno.exe</code>.</b> If Windows warns you, click <b>More info</b>, then <b>Run anyway</b> (the build isn't signed yet).</div></li>
+        <li><span class="n">2</span><div><b>Run <code>Juno.exe</code>.</b> Windows will probably warn you: click <b>More info</b>, then <b>Run anyway</b>. <a href="#windows-warning">See why below.</a></div></li>
         <li><span class="n">3</span><div><b>Pick your folders</b>, then press <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>L</kbd>.</div></li>
       </ol>
+
+      <div class="warn" id="windows-warning" role="note" aria-labelledby="warn-title">
+        <h3 id="warn-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2zM12 10v5M12 17.6v.4"/></svg>Windows may stop Juno the first time</h3>
+        <p><b>Juno isn’t code-signed yet.</b> A signing certificate costs money every year, and without one Microsoft Defender SmartScreen warns about any new app it doesn’t recognize. This message means “unknown publisher”. It doesn’t mean a virus was found.</p>
+        <div class="warn-shots">
+          <figure><img src="media/windows-warning-1.svg" width="420" height="300" loading="lazy" alt="Illustration of the Windows protected your PC message, with More info highlighted"><figcaption><b>1.</b> Click <b>More info</b></figcaption></figure>
+          <figure><img src="media/windows-warning-2.svg" width="420" height="300" loading="lazy" alt="Illustration of the same message after More info: Juno.exe, unknown publisher, with Run anyway highlighted"><figcaption><b>2.</b> Click <b>Run anyway</b></figcaption></figure>
+        </div>
+        <p><b>Check it yourself:</b> download Juno only from this page or <a class="js-release-page" href="https://github.com/ScriptSage1/Juno/releases">its GitHub releases</a>, compare the zip’s SHA-256 with the one in the release notes, and read <a href="https://github.com/ScriptSage1/Juno">the source code</a>.</p>
+        <p class="fine">Leave your antivirus on. If it names a specific threat, or the publisher or file name looks different, don’t run the file and <a href="https://github.com/ScriptSage1/Juno/issues">tell us</a>. On PCs with Smart App Control turned on there is no “Run anyway”, so Juno can’t run there until it is signed.</p>
+      </div>
       <p class="fine">Setup offers the search model (about 300 MB, once) and the picture search model (about 1 GB, recommended) for finding photos by what they show. Search by name and text works right away.</p>
       <p class="fine">Used 0.1.0? Juno 0.2.1 keeps your settings, index and chats. Download the search model again in Settings, and click Update for connected AI tools.</p>
     </div>

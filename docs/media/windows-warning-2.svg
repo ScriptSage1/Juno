@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 300" role="img" aria-label="After More info: the app is Juno.exe from an unknown publisher, with Run anyway highlighted">
+  <rect width="420" height="300" rx="10" fill="#1b5a9e"/>
+  <text x="26" y="48" font-family="Segoe UI, system-ui, sans-serif" font-size="23" fill="#fff">Windows protected your PC</text>
+  <path d="M385 20l12 12M397 20l-12 12" stroke="#fff" stroke-width="1.6"/>
+  <g font-family="Segoe UI, system-ui, sans-serif" font-size="14" fill="#fff">
+    <text x="26" y="84">Microsoft Defender SmartScreen prevented an</text>
+    <text x="26" y="104">unrecognized app from starting. Running this app</text>
+    <text x="26" y="124">might put your PC at risk.</text>
+    <text x="26" y="156">App:</text><text x="100" y="156">Juno.exe</text>
+    <text x="26" y="178">Publisher:</text><text x="100" y="178">Unknown publisher</text>
+    <text x="166" y="226" text-anchor="start" fill="#ffd9c4" font-weight="600">2. Then click here</text>
+    <path d="M225 234v8" fill="none" stroke="#ffb38a" stroke-width="3" stroke-linecap="round"/>
+    <rect x="166" y="250" width="108" height="32" fill="#fff" fill-opacity=".22"/>
+    <text x="220" y="271" text-anchor="middle">Run anyway</text>
+    <rect x="161" y="245" width="118" height="42" rx="8" fill="none" stroke="#ffb38a" stroke-width="3"/>
+    <rect x="286" y="250" width="108" height="32" fill="#fff" fill-opacity=".22"/>
+    <text x="340" y="271" text-anchor="middle">Don’t run</text>
+  </g>
+</svg>

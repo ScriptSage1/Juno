@@ -120,6 +120,21 @@ can stay (for example `%LOCALAPPDATA%\Programs\Juno`) and run `Juno.exe`. It nee
 holds the app, the [llama.cpp](https://github.com/ggml-org/llama.cpp) engine and the models that read text in pictures.
 Juno adds itself to the Start menu the first time it starts.
 
+> [!WARNING]
+> **Windows may stop Juno the first time: "Windows protected your PC".** Juno isn't code-signed yet (a certificate costs
+> money every year), and Microsoft Defender SmartScreen warns about any new app it doesn't recognize. The message means
+> "unknown publisher"; it doesn't mean a virus was found. Click **More info**, then **Run anyway**:
+
+<p align="center">
+  <img src="docs/media/windows-warning-1.svg" width="400" alt="Illustration of the Windows message, with More info highlighted: click it first">
+  <img src="docs/media/windows-warning-2.svg" width="400" alt="Illustration of the same message after More info, with Run anyway highlighted: click it next">
+</p>
+
+Download Juno only from [Releases](https://github.com/ScriptSage1/Juno/releases), and check the zip against the SHA-256
+in its release notes: `Get-FileHash .\Juno-<version>-win64.zip` in PowerShell. Leave your antivirus on: if it names a
+specific threat, don't run the file and [open an issue](https://github.com/ScriptSage1/Juno/issues). With Smart App
+Control turned on there is no **Run anyway**, so Juno can't run on that PC until it is signed.
+
 First-run setup asks which folders to search and offers two downloads, each checked by SHA-256: the search model
 (about 300 MB, for search by meaning) and the picture search model (about 1 GB, recommended, to find photos by what they
 show). Search by name and text works while they download, and both are also in Settings → Advanced → Model files.
