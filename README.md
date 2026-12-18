@@ -273,7 +273,7 @@ if even that does not fit. Change the share with `"memory_limit_percent"` in `se
 | Show it in its folder | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | |
 | Filter by kind | not yet in the Rust app | <kbd>⌥</kbd>+<kbd>1</kbd> … <kbd>⌥</kbd>+<kbd>7</kbd> |
 | Filter by date | not yet in the Rust app | <kbd>⌥</kbd>+<kbd>D</kbd> |
-| Ask | <kbd>Tab</kbd> | <kbd>⌘</kbd>+<kbd>2</kbd> or <kbd>Tab</kbd> |
+| Ask | <kbd>Tab</kbd>, or the **Ask Juno** button in the search bar | <kbd>⌘</kbd>+<kbd>2</kbd> or <kbd>Tab</kbd> |
 | New chat, chat history | <kbd>Ctrl</kbd>+<kbd>N</kbd>, <kbd>Ctrl</kbd>+<kbd>H</kbd> | |
 | Settings | <kbd>Ctrl</kbd>+<kbd>,</kbd> | <kbd>⌘</kbd>+<kbd>4</kbd> |
 | Hide the panel | <kbd>Esc</kbd> | <kbd>Esc</kbd> |

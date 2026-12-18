@@ -455,10 +455,34 @@ export component Panel inherits Window {
             }
             gear-touch := TouchArea { clicked => { root.toggle-settings(); } }
         }
+        mode := Rectangle {
+            // Search ⇄ Ask Juno, beside Settings (Tab does the same)
+            visible: !in-settings && !in-setup;
+            x: parent.width - self.width - 56px;
+            y: (bar-height - self.height) / 2;
+            width: asking ? 84px : 98px;
+            height: 34px;
+            border-radius: 10px;
+            background: mode-touch.has-hover ? Theme.hover : transparent;
+            if !asking: Sparkle { x: 10px; y: 9px; width: 16px; height: 16px; }
+            if asking: SearchGlyph { x: 10px; y: 9px; width: 16px; height: 16px; stroke: Theme.secondary; }
+            Text {
+                x: 32px;
+                height: parent.height;
+                text: asking ? "Search" : "Ask Juno";
+                color: mode-touch.has-hover ? Theme.text : Theme.secondary;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            mode-touch := TouchArea {
+                enabled: !in-settings && !in-setup;
+                clicked => { root.switch-mode(); }
+            }
+        }
         keys := FocusScope {
             x: 58px;
             y: 0;
-            width: parent.width - 58px - 64px;
+            width: parent.width - 58px - 64px - (in-settings || in-setup ? 0px : mode.width);
             height: bar-height;
             capture-key-pressed(event) => {
                 if in-setup {

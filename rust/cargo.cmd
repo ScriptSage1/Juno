@@ -12,4 +12,11 @@ call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul
 set "LIBCLANG_PATH=%~dp0.tools\libclang"
 set "MUPDF_MSVC_PLATFORM_TOOLSET=v143"
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
+rem Keep this PC's folders (and so the user name) out of the programs: the compiler writes source paths into them.
+rem RUSTFLAGS is split at spaces, so a folder with a space in its name is left as it is.
+set "HERE=%~dp0"
+set "HERE=%HERE:~0,-1%"
+set "RUSTFLAGS=%RUSTFLAGS% -Clink-arg=/PDBALTPATH:%%_PDB%%"
+if "%USERPROFILE: =%"=="%USERPROFILE%" set "RUSTFLAGS=%RUSTFLAGS% --remap-path-prefix=%USERPROFILE%=~"
+if "%HERE: =%"=="%HERE%" set "RUSTFLAGS=%RUSTFLAGS% --remap-path-prefix=%HERE%=juno"
 cargo %*

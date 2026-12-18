@@ -2970,7 +2970,7 @@ dependencies = [
 
 [[package]]
 name = "juno-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "dunce",
@@ -2988,7 +2988,7 @@ dependencies = [
 
 [[package]]
 name = "juno-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "juno-core",
  "serde_json",
@@ -2996,7 +2996,7 @@ dependencies = [
 
 [[package]]
 name = "juno-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "caseless",
  "chrono",
